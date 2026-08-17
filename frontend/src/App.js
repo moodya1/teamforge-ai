@@ -1,45 +1,40 @@
-import { useEffect, useState } from "react";
 import "@/App.css";
+import { Routes, Route, Navigate } from "react-router-dom";
+import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { Toaster } from "@/components/ui/sonner";
-import { listEmployees } from "@/lib/api";
-import Onboarding from "@/components/Onboarding";
-import Workspace from "@/components/Workspace";
+import Login from "@/pages/Login";
+import Register from "@/pages/Register";
+import PublicChat from "@/pages/PublicChat";
+import Shell from "@/components/Shell";
 import { Loader2 } from "lucide-react";
 
+function Protected({ children }) {
+  const { user, ready } = useAuth();
+  if (!ready) return <div className="flex items-center justify-center min-h-screen"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
+  if (!user) return <Navigate to="/login" replace />;
+  return children;
+}
+
+function GuestOnly({ children }) {
+  const { user, ready } = useAuth();
+  if (!ready) return <div className="flex items-center justify-center min-h-screen"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
+  if (user) return <Navigate to="/" replace />;
+  return children;
+}
+
 function App() {
-  const [employees, setEmployees] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  const refresh = async () => {
-    try {
-      const list = await listEmployees();
-      setEmployees(list);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { refresh(); }, []);
-
-  if (loading) {
-    return (
-      <div className="App flex items-center justify-center min-h-screen">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
   return (
-    <div className="App">
-      {employees.length === 0 ? (
-        <Onboarding onHired={(emp) => setEmployees([emp])} />
-      ) : (
-        <Workspace employees={employees} setEmployees={setEmployees} />
-      )}
-      <Toaster position="top-right" richColors />
-    </div>
+    <AuthProvider>
+      <div className="App">
+        <Routes>
+          <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
+          <Route path="/register" element={<GuestOnly><Register /></GuestOnly>} />
+          <Route path="/c/:slug" element={<PublicChat />} />
+          <Route path="/*" element={<Protected><Shell /></Protected>} />
+        </Routes>
+        <Toaster position="top-right" richColors />
+      </div>
+    </AuthProvider>
   );
 }
 

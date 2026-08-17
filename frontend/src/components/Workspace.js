@@ -8,12 +8,16 @@ import LibraryDialog from "@/components/LibraryDialog";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenuLabel, DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import { initials } from "@/lib/constants";
 import { listThreads, createThread, listTasks, updateEmployee, deleteEmployee } from "@/lib/api";
-import { PanelRight, Menu, Settings, Sparkles, Library } from "lucide-react";
+import { PanelRight, Menu, Settings, Sparkles, Library, ChevronsUpDown, Plus, Building2, Globe, LogOut, Check } from "lucide-react";
 import { toast } from "sonner";
 
-export default function Workspace({ employees, setEmployees }) {
+export default function Workspace({ employees, setEmployees, user, onLogout, workspaces = [], activeWorkspace, onSwitchWorkspace, onCreateWorkspace, onOpenBusiness, onOpenFrontDoor }) {
   const [activeEmployeeId, setActiveEmployeeId] = useState(employees[0]?.id);
   const [threads, setThreads] = useState([]);
   const [activeThread, setActiveThread] = useState(null);
@@ -140,26 +144,59 @@ export default function Workspace({ employees, setEmployees }) {
         </Button>
         <div className="flex items-center gap-2 font-display font-semibold tracking-tight">
           <Sparkles className="h-4 w-4 text-[color:var(--teal)]" />
-          <span className="hidden sm:inline">{activeEmployee.name}</span>
-          <span className="text-muted-foreground font-body font-normal text-sm hidden md:inline">/ {activeEmployee.role}</span>
+          <span className="hidden sm:inline">{activeWorkspace?.name || "Workspace"}</span>
         </div>
-        <div className="ml-2 hidden sm:flex">
+        {/* Workspace switcher */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="sm" className="gap-1 h-8 px-2 text-muted-foreground" data-testid="workspace-switcher">
+              <ChevronsUpDown className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-[260px]">
+            <DropdownMenuLabel className="flex items-center gap-2 text-xs text-muted-foreground"><Building2 className="h-3.5 w-3.5" /> Workspaces</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {workspaces.map((w) => (
+              <DropdownMenuItem key={w.id} onClick={() => onSwitchWorkspace?.(w.id)} className="gap-2" data-testid="workspace-option">
+                <span className="truncate flex-1">{w.name}</span>
+                {w.id === activeWorkspace?.id && <Check className="h-4 w-4 text-[color:var(--teal)]" />}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="gap-2 text-[color:var(--teal)]" data-testid="create-workspace-item"
+              onClick={async () => { const name = window.prompt("New workspace / client name:"); if (name) { try { await onCreateWorkspace?.(name); toast.success("Workspace created"); } catch { toast.error("Could not create"); } } }}>
+              <Plus className="h-4 w-4" /> New workspace
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <div className="ml-1 hidden sm:flex">
           <PresencePill presence={presence} />
         </div>
         <div className="ml-auto flex items-center gap-1.5">
+          <Button variant="ghost" size="sm" className="gap-1.5 hidden md:flex" onClick={onOpenFrontDoor} data-testid="open-frontdoor-button">
+            <Globe className="h-4 w-4" /> Front Door
+          </Button>
           <Button variant="ghost" size="sm" className="gap-1.5 hidden sm:flex" onClick={() => setLibraryOpen(true)} data-testid="open-library-button">
             <Library className="h-4 w-4" /> Library
-          </Button>
-          <Button variant="ghost" size="icon" onClick={() => setSettingsOpen(true)} aria-label="Settings" data-testid="open-settings-button">
-            <Settings className="h-4 w-4" />
           </Button>
           <Button variant="ghost" size="icon" className="xl:hidden" data-testid="right-panel-toggle" onClick={() => setRightOpen(true)} aria-label="Open panel">
             <PanelRight className="h-5 w-5" />
           </Button>
-          <Avatar className="h-8 w-8 ml-1">
-            <AvatarImage src={activeEmployee.avatar} alt={activeEmployee.name} />
-            <AvatarFallback>{initials(activeEmployee.name)}</AvatarFallback>
-          </Avatar>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="ml-1 rounded-full" data-testid="user-menu-trigger">
+                <Avatar className="h-8 w-8"><AvatarFallback>{initials(user?.name || user?.email || "U")}</AvatarFallback></Avatar>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[220px]">
+              <DropdownMenuLabel className="truncate">{user?.name || user?.email}</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={onOpenBusiness} className="gap-2" data-testid="business-settings-item"><Building2 className="h-4 w-4" /> Business & branding</DropdownMenuItem>
+              <DropdownMenuItem onClick={onOpenFrontDoor} className="gap-2"><Globe className="h-4 w-4" /> Public front door</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={onLogout} className="gap-2 text-destructive" data-testid="logout-item"><LogOut className="h-4 w-4" /> Sign out</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 

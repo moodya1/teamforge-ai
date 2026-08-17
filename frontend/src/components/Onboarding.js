@@ -17,12 +17,12 @@ import { TONES, EXPERTISE_OPTIONS, ROLE_PRESETS, AVATAR_PRESETS, initials } from
 import { toast } from "sonner";
 import { Loader2, Check, Sparkles, Brain, FileText, Globe } from "lucide-react";
 
-export default function Onboarding({ onHired }) {
+export default function Onboarding({ onHired, businessName }) {
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [tone, setTone] = useState(TONES[0]);
   const [expertise, setExpertise] = useState([]);
-  const [company, setCompany] = useState("");
+  const [company, setCompany] = useState(businessName || "");
   const [instructions, setInstructions] = useState("");
   const [avatar, setAvatar] = useState(AVATAR_PRESETS[0]);
   const [saving, setSaving] = useState(false);

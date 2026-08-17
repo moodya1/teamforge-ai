@@ -1,12 +1,11 @@
 """
-Comprehensive API test for Digital Employee backend - Multi-employee iteration.
-Tests: employees CRUD, threads/tasks scoped by employee, library docs, briefings, chat streaming.
+Comprehensive API test for Digital Employee backend - Multi-tenant SaaS iteration.
+Tests: Auth (register/login/me), Multi-tenancy (workspace isolation), Business Profile grounding, Public front door.
 """
 import requests
 import sys
-import time
 import json
-from pathlib import Path
+import uuid
 
 # Public endpoint
 BASE_URL = "https://ai-colleague-2.preview.emergentagent.com/api"
@@ -16,37 +15,42 @@ class APITester:
         self.tests_run = 0
         self.tests_passed = 0
         self.results = []
-        self.employee_ids = []
-        self.thread_ids = []
+        self.token = None
+        self.workspace_id = None
+        self.workspace_slug = None
         
-    def test(self, name, method, endpoint, expected_status, data=None, files=None, params=None):
+    def headers(self, auth=True, workspace=True):
+        """Build headers with optional auth and workspace"""
+        h = {'Content-Type': 'application/json'}
+        if auth and self.token:
+            h['Authorization'] = f'Bearer {self.token}'
+        if workspace and self.workspace_id:
+            h['X-Workspace-Id'] = self.workspace_id
+        return h
+        
+    def test(self, name, method, endpoint, expected_status, data=None, auth=True, workspace=True, params=None):
         """Run a single API test"""
         url = f"{BASE_URL}{endpoint}"
-        headers = {'Content-Type': 'application/json'} if not files else {}
+        headers = self.headers(auth=auth, workspace=workspace)
         
         self.tests_run += 1
         print(f"\n🔍 Test {self.tests_run}: {name}")
         
         try:
             if method == 'GET':
-                response = requests.get(url, headers=headers, params=params, timeout=10)
+                response = requests.get(url, headers=headers, params=params, timeout=15)
             elif method == 'POST':
-                if files:
-                    response = requests.post(url, files=files, timeout=10)
-                else:
-                    response = requests.post(url, json=data, headers=headers, timeout=10)
+                response = requests.post(url, json=data, headers=headers, timeout=15)
             elif method == 'PATCH':
-                response = requests.patch(url, json=data, headers=headers, timeout=10)
+                response = requests.patch(url, json=data, headers=headers, timeout=15)
             elif method == 'DELETE':
-                response = requests.delete(url, headers=headers, timeout=10)
+                response = requests.delete(url, headers=headers, timeout=15)
             
             success = response.status_code == expected_status
             
             if success:
                 self.tests_passed += 1
                 print(f"✅ PASS - Status: {response.status_code}")
-                
-                # Return response data for chaining tests
                 try:
                     return True, response.json()
                 except Exception:
@@ -82,598 +86,293 @@ def main():
     tester = APITester()
     
     print("="*60)
-    print("🚀 Digital Employee Backend API Tests - Multi-Employee")
+    print("🚀 Digital Employee Backend API Tests - Multi-Tenant SaaS")
     print("="*60)
     
-    # ========== EMPLOYEES TESTS ==========
+    # ========== AUTH TESTS ==========
     print("\n" + "="*60)
-    print("👥 EMPLOYEES ENDPOINTS (Multi-employee model)")
+    print("🔐 AUTH ENDPOINTS")
     print("="*60)
     
-    # Test 1: List employees (should have at least Ava from migration)
-    success, employees = tester.test(
-        "GET /api/employees",
-        "GET", "/employees", 200
+    # Test 1: Register new user (creates user + default workspace)
+    test_email = f"test_{uuid.uuid4().hex[:8]}@example.com"
+    test_password = "testpass123"
+    success, register_data = tester.test(
+        "POST /api/auth/register",
+        "POST", "/auth/register", 200,
+        data={"email": test_email, "password": test_password, "name": "Test User", "business_name": "Test Business"},
+        auth=False, workspace=False
     )
     
-    if success and employees:
-        print(f"   Found {len(employees)} employee(s)")
-        for emp in employees:
-            print(f"   - {emp.get('name', 'N/A')} ({emp.get('role', 'N/A')})")
-            tester.employee_ids.append(emp.get('id'))
+    if success and register_data:
+        tester.token = register_data.get('token')
+        user = register_data.get('user')
+        workspace = register_data.get('workspace')
+        tester.workspace_id = workspace.get('id') if workspace else None
+        tester.workspace_slug = workspace.get('slug') if workspace else None
+        print(f"   Token: {tester.token[:20]}...")
+        print(f"   User: {user.get('email')} (id: {user.get('id')})")
+        print(f"   Workspace: {workspace.get('name')} (id: {tester.workspace_id}, slug: {tester.workspace_slug})")
     
-    # Verify migration: check if 'Ava' exists
-    ava_exists = any(e.get('name') == 'Ava' for e in employees) if employees else False
-    if ava_exists:
-        print("   ✓ Migration successful: 'Ava' employee found")
-    else:
-        print("   ⚠ Warning: 'Ava' employee not found (migration may not have run)")
+    # Test 2: Login with admin credentials
+    admin_token = None
+    admin_workspace_id = None
+    success, login_data = tester.test(
+        "POST /api/auth/login (admin)",
+        "POST", "/auth/login", 200,
+        data={"email": "admin@demo.com", "password": "admin123"},
+        auth=False, workspace=False
+    )
     
-    # Test 2: Create new employee WITH VOICE FIELDS
-    success, new_emp = tester.test(
-        "POST /api/employees (with voice fields)",
+    if success and login_data:
+        admin_token = login_data.get('token')
+        admin_user = login_data.get('user')
+        print(f"   Admin token: {admin_token[:20]}...")
+        print(f"   Admin user: {admin_user.get('email')}")
+        
+        # Get admin's workspaces
+        temp_token = tester.token
+        tester.token = admin_token
+        success, admin_workspaces = tester.test(
+            "GET /api/workspaces (admin)",
+            "GET", "/workspaces", 200,
+            workspace=False
+        )
+        if success and admin_workspaces:
+            admin_workspace_id = admin_workspaces[0].get('id')
+            print(f"   Admin workspace: {admin_workspaces[0].get('name')} (id: {admin_workspace_id})")
+        tester.token = temp_token
+    
+    # Test 3: GET /api/auth/me (with Bearer token)
+    success, me_data = tester.test(
+        "GET /api/auth/me",
+        "GET", "/auth/me", 200,
+        workspace=False
+    )
+    
+    if success and me_data:
+        print(f"   Current user: {me_data.get('user', {}).get('email')}")
+    
+    # Test 4: Protected endpoint without token (should return 401)
+    temp_token = tester.token
+    tester.token = None
+    success, _ = tester.test(
+        "GET /api/employees (no auth - should 401)",
+        "GET", "/employees", 401,
+        auth=False, workspace=False
+    )
+    tester.token = temp_token
+    
+    if success:
+        print("   ✓ Correctly returned 401 without Bearer token")
+    
+    # ========== MULTI-TENANCY TESTS ==========
+    print("\n" + "="*60)
+    print("🏢 MULTI-TENANCY (Workspace Isolation)")
+    print("="*60)
+    
+    # Test 5: Create employee in workspace 1
+    emp1_id = None
+    success, emp1 = tester.test(
+        "POST /api/employees (workspace 1)",
         "POST", "/employees", 200,
-        data={
-            "name": "Max",
-            "role": "Research Analyst",
-            "tone": "analytical and concise",
-            "expertise": ["Research", "Data Analysis"],
-            "company": "Test Corp",
-            "instructions": "Focus on data-driven insights",
-            "briefing_enabled": True,
-            "briefing_time": "09:00",
-            "briefing_instructions": "Summarize key research findings",
-            "voice_name": "Google US English Male",
-            "voice_pitch": 0.9,
-            "voice_rate": 1.1
-        }
+        data={"name": "Alice", "role": "Sales Rep", "tone": "friendly", "expertise": ["Sales"]}
     )
     
-    new_emp_id = None
-    if success and new_emp:
-        new_emp_id = new_emp.get('id')
-        tester.employee_ids.append(new_emp_id)
-        print(f"   Created employee: {new_emp_id}")
-        print(f"   Name: {new_emp.get('name')}, Role: {new_emp.get('role')}")
-        # Verify voice fields
-        if new_emp.get('voice_name') == "Google US English Male" and new_emp.get('voice_pitch') == 0.9 and new_emp.get('voice_rate') == 1.1:
-            print(f"   ✓ Voice fields persisted correctly")
-        else:
-            print(f"   ❌ Voice fields not persisted: {new_emp.get('voice_name')}, {new_emp.get('voice_pitch')}, {new_emp.get('voice_rate')}")
+    if success and emp1:
+        emp1_id = emp1.get('id')
+        print(f"   Created employee in workspace 1: {emp1_id}")
     
-    # Test 3: Get specific employee
-    if new_emp_id:
-        success, emp_detail = tester.test(
-            "GET /api/employees/{id}",
-            "GET", f"/employees/{new_emp_id}", 200
-        )
-        
-        if success and emp_detail:
-            print(f"   Retrieved: {emp_detail.get('name')} - {emp_detail.get('role')}")
-    
-    # Test 4: Update employee (including briefing settings AND VOICE)
-    if new_emp_id:
-        success, updated_emp = tester.test(
-            "PATCH /api/employees/{id} (with voice update)",
-            "PATCH", f"/employees/{new_emp_id}", 200,
-            data={
-                "role": "Senior Research Analyst",
-                "briefing_enabled": False,
-                "briefing_time": "10:00",
-                "voice_pitch": 1.2,
-                "voice_rate": 0.95
-            }
-        )
-        
-        if success and updated_emp:
-            print(f"   Updated role: {updated_emp.get('role')}")
-            print(f"   Briefing enabled: {updated_emp.get('briefing_enabled')}")
-            # Verify voice fields updated
-            if updated_emp.get('voice_pitch') == 1.2 and updated_emp.get('voice_rate') == 0.95:
-                print(f"   ✓ Voice fields updated correctly")
-            else:
-                print(f"   ❌ Voice fields not updated: pitch={updated_emp.get('voice_pitch')}, rate={updated_emp.get('voice_rate')}")
-    
-    # Test 5: Try to delete last employee (should fail with 400)
-    if len(tester.employee_ids) == 1:
-        success, _ = tester.test(
-            "DELETE /api/employees/{id} (last employee - should fail)",
-            "DELETE", f"/employees/{tester.employee_ids[0]}", 400
-        )
-        if success:
-            print("   ✓ Correctly prevented deletion of last employee")
-    
-    # ========== THREADS SCOPED BY EMPLOYEE ==========
-    print("\n" + "="*60)
-    print("💬 THREADS ENDPOINTS (Scoped by employee)")
-    print("="*60)
-    
-    # Test 6: Create thread for first employee
-    if len(tester.employee_ids) > 0:
-        emp1_id = tester.employee_ids[0]
+    # Test 6: Create thread in workspace 1
+    thread1_id = None
+    if emp1_id:
         success, thread1 = tester.test(
-            "POST /api/threads (employee 1)",
+            "POST /api/threads (workspace 1)",
             "POST", "/threads", 200,
-            data={"employee_id": emp1_id, "title": "Employee 1 Thread"}
+            data={"employee_id": emp1_id, "title": "Workspace 1 Thread"}
         )
         
         if success and thread1:
             thread1_id = thread1.get('id')
-            tester.thread_ids.append(thread1_id)
-            print(f"   Created thread for employee 1: {thread1_id}")
+            print(f"   Created thread in workspace 1: {thread1_id}")
     
-    # Test 7: Create thread for second employee (if exists)
-    if len(tester.employee_ids) > 1:
-        emp2_id = tester.employee_ids[1]
-        success, thread2 = tester.test(
-            "POST /api/threads (employee 2)",
-            "POST", "/threads", 200,
-            data={"employee_id": emp2_id, "title": "Employee 2 Thread"}
-        )
-        
-        if success and thread2:
-            thread2_id = thread2.get('id')
-            tester.thread_ids.append(thread2_id)
-            print(f"   Created thread for employee 2: {thread2_id}")
-    
-    # Test 8: List threads filtered by employee_id
-    if len(tester.employee_ids) > 0:
-        emp1_id = tester.employee_ids[0]
-        success, emp1_threads = tester.test(
-            "GET /api/threads?employee_id={id}",
-            "GET", "/threads", 200,
-            params={"employee_id": emp1_id}
-        )
-        
-        if success and emp1_threads:
-            print(f"   Employee 1 has {len(emp1_threads)} thread(s)")
-            # Verify all threads belong to this employee
-            all_match = all(t.get('employee_id') == emp1_id for t in emp1_threads)
-            if all_match:
-                print("   ✓ All threads correctly scoped to employee 1")
-            else:
-                print("   ❌ Some threads don't belong to employee 1")
-    
-    # ========== TASKS SCOPED BY EMPLOYEE ==========
-    print("\n" + "="*60)
-    print("✅ TASKS ENDPOINTS (Scoped by employee)")
-    print("="*60)
-    
-    # Test 9: Create task for employee 1
-    task1_id = None
-    if len(tester.employee_ids) > 0 and len(tester.thread_ids) > 0:
-        emp1_id = tester.employee_ids[0]
-        thread1_id = tester.thread_ids[0]
-        success, task1 = tester.test(
-            "POST /api/tasks (employee 1)",
-            "POST", "/tasks", 200,
-            data={
-                "title": "Task for Employee 1",
-                "description": "Test task",
-                "status": "todo",
-                "employee_id": emp1_id,
-                "thread_id": thread1_id
-            }
-        )
-        
-        if success and task1:
-            task1_id = task1.get('id')
-            print(f"   Created task for employee 1: {task1_id}")
-    
-    # Test 10: Create task for employee 2
-    task2_id = None
-    if len(tester.employee_ids) > 1 and len(tester.thread_ids) > 1:
-        emp2_id = tester.employee_ids[1]
-        thread2_id = tester.thread_ids[1]
-        success, task2 = tester.test(
-            "POST /api/tasks (employee 2)",
-            "POST", "/tasks", 200,
-            data={
-                "title": "Task for Employee 2",
-                "description": "Another test task",
-                "status": "in_progress",
-                "employee_id": emp2_id,
-                "thread_id": thread2_id
-            }
-        )
-        
-        if success and task2:
-            task2_id = task2.get('id')
-            print(f"   Created task for employee 2: {task2_id}")
-    
-    # Test 11: List tasks filtered by employee_id
-    if len(tester.employee_ids) > 0:
-        emp1_id = tester.employee_ids[0]
-        success, emp1_tasks = tester.test(
-            "GET /api/tasks?employee_id={id}",
-            "GET", "/tasks", 200,
-            params={"employee_id": emp1_id}
-        )
-        
-        if success and emp1_tasks:
-            print(f"   Employee 1 has {len(emp1_tasks)} task(s)")
-            # Verify all tasks belong to this employee
-            all_match = all(t.get('employee_id') == emp1_id for t in emp1_tasks)
-            if all_match:
-                print("   ✓ All tasks correctly scoped to employee 1")
-            else:
-                print("   ❌ Some tasks don't belong to employee 1")
-    
-    # ========== DOCUMENT LIBRARY TESTS ==========
-    print("\n" + "="*60)
-    print("📚 DOCUMENT LIBRARY (Shared across team)")
-    print("="*60)
-    
-    # Test 12: Upload library document with unique fact
-    library_doc_id = None
-    test_content = "COMPANY KNOWLEDGE BASE\n\nThe office WiFi password is Falcon-2026.\nOur main product is the Digital Employee AI platform.\nHeadquarters: San Francisco, CA."
-    test_file = Path("/tmp/library_doc.txt")
-    test_file.write_text(test_content)
-    
-    success, library_doc = tester.test(
-        "POST /api/library/documents",
-        "POST", "/library/documents", 200,
-        files={'file': ('company_knowledge.txt', open(test_file, 'rb'), 'text/plain')}
+    # Test 7: Create memory in workspace 1
+    memory1_id = None
+    success, memory1 = tester.test(
+        "POST /api/memories (workspace 1)",
+        "POST", "/memories", 200,
+        data={"content": "Workspace 1 secret data", "category": "Test"}
     )
     
-    if success and library_doc:
-        library_doc_id = library_doc.get('id')
-        print(f"   Uploaded library doc: {library_doc_id}")
-        print(f"   Name: {library_doc.get('name')}")
-        print(f"   Size: {library_doc.get('size')} bytes, Chars: {library_doc.get('char_count')}")
+    if success and memory1:
+        memory1_id = memory1.get('id')
+        print(f"   Created memory in workspace 1: {memory1_id}")
     
-    # Test 13: List library documents
-    success, library_docs = tester.test(
-        "GET /api/library/documents",
-        "GET", "/library/documents", 200
+    # Test 8: Create SECOND workspace
+    workspace2_id = None
+    success, workspace2 = tester.test(
+        "POST /api/workspaces (create second workspace)",
+        "POST", "/workspaces", 200,
+        data={"name": "Second Workspace"},
+        workspace=False
     )
     
-    if success and library_docs:
-        print(f"   Library has {len(library_docs)} document(s)")
-        for doc in library_docs:
-            print(f"   - {doc.get('name')} ({doc.get('kind')}, {doc.get('char_count')} chars)")
-    
-    # Test 14: Upload thread-scoped document
-    thread_doc_id = None
-    if len(tester.thread_ids) > 0:
-        thread_id = tester.thread_ids[0]
-        thread_content = "PROJECT ALPHA\n\nBudget: $50,000\nDeadline: Q4 2025\nLead: Sarah Chen"
-        thread_file = Path("/tmp/thread_doc.txt")
-        thread_file.write_text(thread_content)
+    if success and workspace2:
+        workspace2_id = workspace2.get('id')
+        print(f"   Created workspace 2: {workspace2_id}")
         
-        success, thread_doc = tester.test(
-            "POST /api/threads/{id}/documents",
-            "POST", f"/threads/{thread_id}/documents", 200,
-            files={'file': ('project_alpha.txt', open(thread_file, 'rb'), 'text/plain')}
+        # Switch to workspace 2
+        original_ws = tester.workspace_id
+        tester.workspace_id = workspace2_id
+        
+        # Test 9: List employees in workspace 2 (should be empty)
+        success, emp2_list = tester.test(
+            "GET /api/employees (workspace 2 - should be empty)",
+            "GET", "/employees", 200
         )
         
-        if success and thread_doc:
-            thread_doc_id = thread_doc.get('id')
-            print(f"   Uploaded thread doc: {thread_doc_id}")
-    
-    # Test 15: List thread documents (should only return scope=thread, not library)
-    if len(tester.thread_ids) > 0:
-        thread_id = tester.thread_ids[0]
-        success, thread_docs = tester.test(
-            "GET /api/threads/{id}/documents",
-            "GET", f"/threads/{thread_id}/documents", 200
-        )
-        
-        if success and thread_docs:
-            print(f"   Thread has {len(thread_docs)} document(s)")
-            # Verify no library docs are returned
-            has_library = any(d.get('scope') == 'library' for d in thread_docs)
-            if not has_library:
-                print("   ✓ Thread docs list correctly excludes library docs")
+        if success:
+            if len(emp2_list) == 0:
+                print("   ✓ Workspace 2 has no employees (correct isolation)")
             else:
-                print("   ❌ Thread docs list incorrectly includes library docs")
-    
-    # Test 16: Verify library doc is injected into chat context
-    # Create a NEW thread (no thread-scoped docs) and ask about the WiFi password
-    if len(tester.employee_ids) > 0:
-        emp_id = tester.employee_ids[0]
-        success, new_thread = tester.test(
-            "POST /api/threads (for library doc test)",
-            "POST", "/threads", 200,
-            data={"employee_id": emp_id, "title": "Library Doc Test"}
+                print(f"   ❌ Workspace 2 has {len(emp2_list)} employees (DATA BLEED!)")
+        
+        # Test 10: List threads in workspace 2 (should be empty)
+        success, thread2_list = tester.test(
+            "GET /api/threads (workspace 2 - should be empty)",
+            "GET", "/threads", 200
         )
         
-        if success and new_thread:
-            test_thread_id = new_thread.get('id')
-            print(f"   Created test thread: {test_thread_id}")
-            
-            # Test 17: Chat asking about library doc content
-            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (library doc grounding)")
-            tester.tests_run += 1
-            
-            try:
-                url = f"{BASE_URL}/chat"
-                response = requests.post(
-                    url,
-                    json={
-                        "thread_id": test_thread_id,
-                        "message": "What is the office WiFi password?",
-                        "web_search": False
-                    },
-                    headers={'Content-Type': 'application/json'},
-                    stream=True,
-                    timeout=30
-                )
-                
-                if response.status_code == 200:
-                    full_response = ""
-                    for line in response.iter_lines():
-                        if line:
-                            line_str = line.decode('utf-8')
-                            if line_str.startswith('data: '):
-                                try:
-                                    data = json.loads(line_str[6:])
-                                    if data.get('type') == 'delta':
-                                        full_response += data.get('content', '')
-                                    elif data.get('type') == 'done':
-                                        break
-                                except json.JSONDecodeError:
-                                    pass
-                    
-                    # Check if response contains the WiFi password from library doc
-                    if "Falcon-2026" in full_response or "falcon-2026" in full_response.lower():
-                        print("✅ PASS - Library doc grounding working")
-                        print(f"   Response contains WiFi password from library doc")
-                        print(f"   Response preview: {full_response[:150]}...")
-                        tester.tests_passed += 1
-                        tester.results.append({"test": "Library doc grounding", "status": "PASS", "code": 200})
-                    else:
-                        print(f"❌ FAIL - Response doesn't contain library doc info")
-                        print(f"   Response: {full_response[:300]}")
-                        tester.results.append({"test": "Library doc grounding", "status": "FAIL", "code": 200})
-                else:
-                    print(f"❌ FAIL - Status: {response.status_code}")
-                    tester.results.append({"test": "Library doc grounding", "status": "FAIL", "code": response.status_code})
-                    
-            except Exception as e:
-                print(f"❌ FAIL - Exception: {str(e)}")
-                tester.results.append({"test": "Library doc grounding", "status": "FAIL", "error": str(e)})
-            
-            # Cleanup test thread
-            requests.delete(f"{BASE_URL}/threads/{test_thread_id}")
-    
-    # ========== BRIEFINGS TESTS ==========
-    print("\n" + "="*60)
-    print("☀️ BRIEFINGS ENDPOINTS")
-    print("="*60)
-    
-    # Test 18: Run briefing for employee
-    briefing_id = None
-    if len(tester.employee_ids) > 0:
-        emp_id = tester.employee_ids[0]
-        
-        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/employees/{emp_id}/briefings/run")
-        tester.tests_run += 1
-        
-        try:
-            url = f"{BASE_URL}/employees/{emp_id}/briefings/run"
-            response = requests.post(url, headers={'Content-Type': 'application/json'}, timeout=30)
-            
-            if response.status_code == 200:
-                briefing = response.json()
-                briefing_id = briefing.get('id')
-                content = briefing.get('content', '')
-                print("✅ PASS - Briefing generated")
-                print(f"   Briefing ID: {briefing_id}")
-                print(f"   Content length: {len(content)} chars")
-                print(f"   Preview: {content[:150]}...")
-                tester.tests_passed += 1
-                tester.results.append({"test": "Run briefing", "status": "PASS", "code": 200})
+        if success:
+            if len(thread2_list) == 0:
+                print("   ✓ Workspace 2 has no threads (correct isolation)")
             else:
-                print(f"❌ FAIL - Status: {response.status_code}")
-                tester.results.append({"test": "Run briefing", "status": "FAIL", "code": response.status_code})
-        except Exception as e:
-            print(f"❌ FAIL - Exception: {str(e)}")
-            tester.results.append({"test": "Run briefing", "status": "FAIL", "error": str(e)})
-    
-    # Test 19: List briefings for employee
-    if len(tester.employee_ids) > 0:
-        emp_id = tester.employee_ids[0]
-        success, briefings = tester.test(
-            "GET /api/employees/{id}/briefings",
-            "GET", f"/employees/{emp_id}/briefings", 200
+                print(f"   ❌ Workspace 2 has {len(thread2_list)} threads (DATA BLEED!)")
+        
+        # Test 11: List memories in workspace 2 (should be empty)
+        success, memory2_list = tester.test(
+            "GET /api/memories (workspace 2 - should be empty)",
+            "GET", "/memories", 200
         )
         
-        if success and briefings:
-            print(f"   Employee has {len(briefings)} briefing(s)")
+        if success:
+            if len(memory2_list) == 0:
+                print("   ✓ Workspace 2 has no memories (correct isolation)")
+            else:
+                print(f"   ❌ Workspace 2 has {len(memory2_list)} memories (DATA BLEED!)")
+        
+        # Switch back to workspace 1
+        tester.workspace_id = original_ws
     
-    # Test 20: Mark briefing as read
-    if briefing_id:
-        success, _ = tester.test(
-            "PATCH /api/briefings/{id}/read",
-            "PATCH", f"/briefings/{briefing_id}/read", 200
-        )
-    
-    # Test 21: Delete briefing
-    if briefing_id:
-        success, _ = tester.test(
-            "DELETE /api/briefings/{id}",
-            "DELETE", f"/briefings/{briefing_id}", 200
-        )
-    
-    # ========== EMPLOYEE HANDOFF TESTS ==========
+    # ========== WORKSPACE SETTINGS TESTS ==========
     print("\n" + "="*60)
-    print("🤝 EMPLOYEE HANDOFF (responder_employee_id)")
+    print("⚙️ WORKSPACE SETTINGS")
     print("="*60)
     
-    # Test 22: Create thread for employee 1, have employee 2 respond
-    if len(tester.employee_ids) >= 2:
-        emp1_id = tester.employee_ids[0]
-        emp2_id = tester.employee_ids[1]
-        
-        # Create a thread owned by employee 1
-        success, handoff_thread = tester.test(
-            "POST /api/threads (for handoff test)",
-            "POST", "/threads", 200,
-            data={"employee_id": emp1_id, "title": "Handoff Test Thread"}
-        )
-        
-        if success and handoff_thread:
-            handoff_thread_id = handoff_thread.get('id')
-            print(f"   Created thread for employee 1: {handoff_thread_id}")
-            
-            # Test 23: Chat with responder_employee_id = employee 2
-            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (with responder_employee_id)")
-            tester.tests_run += 1
-            
-            try:
-                url = f"{BASE_URL}/chat"
-                response = requests.post(
-                    url,
-                    json={
-                        "thread_id": handoff_thread_id,
-                        "message": "Hello, who is responding to this?",
-                        "web_search": False,
-                        "responder_employee_id": emp2_id
-                    },
-                    headers={'Content-Type': 'application/json'},
-                    stream=True,
-                    timeout=30
-                )
-                
-                if response.status_code == 200:
-                    done_data = None
-                    for line in response.iter_lines():
-                        if line:
-                            line_str = line.decode('utf-8')
-                            if line_str.startswith('data: '):
-                                try:
-                                    data = json.loads(line_str[6:])
-                                    if data.get('type') == 'done':
-                                        done_data = data
-                                        break
-                                except json.JSONDecodeError:
-                                    pass
-                    
-                    # Verify done event has employee 2's identity
-                    if done_data and done_data.get('employee_id') == emp2_id:
-                        print("✅ PASS - Handoff working")
-                        print(f"   Responder employee_id: {done_data.get('employee_id')}")
-                        print(f"   Responder name: {done_data.get('employee_name')}")
-                        tester.tests_passed += 1
-                        tester.results.append({"test": "Employee handoff (SSE done)", "status": "PASS", "code": 200})
-                        
-                        # Test 24: Verify message persisted with responder identity
-                        success, messages = tester.test(
-                            "GET /api/threads/{id}/messages (verify handoff persisted)",
-                            "GET", f"/threads/{handoff_thread_id}/messages", 200
-                        )
-                        
-                        if success and messages:
-                            assistant_msg = next((m for m in messages if m.get('role') == 'assistant'), None)
-                            if assistant_msg and assistant_msg.get('employee_id') == emp2_id:
-                                print(f"   ✓ Message persisted with responder employee_id: {assistant_msg.get('employee_id')}")
-                                print(f"   ✓ Message has responder name: {assistant_msg.get('employee_name')}")
-                            else:
-                                print(f"   ❌ Message not persisted with correct responder identity")
-                    else:
-                        print(f"❌ FAIL - Done event doesn't have correct employee_id")
-                        print(f"   Expected: {emp2_id}, Got: {done_data.get('employee_id') if done_data else 'None'}")
-                        tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "code": 200})
-                else:
-                    print(f"❌ FAIL - Status: {response.status_code}")
-                    tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "code": response.status_code})
-                    
-            except Exception as e:
-                print(f"❌ FAIL - Exception: {str(e)}")
-                tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "error": str(e)})
-            
-            # Cleanup handoff thread
-            requests.delete(f"{BASE_URL}/threads/{handoff_thread_id}")
-    
-    # ========== BRIEFING DELIVERY TESTS ==========
-    print("\n" + "="*60)
-    print("📬 BRIEFING DELIVERY (briefing_post_enabled)")
-    print("="*60)
-    
-    # Test 25: Enable briefing posting for employee
-    if len(tester.employee_ids) > 0:
-        emp_id = tester.employee_ids[0]
-        
-        # First, enable briefing posting
-        success, updated = tester.test(
-            "PATCH /api/employees/{id} (enable briefing posting)",
-            "PATCH", f"/employees/{emp_id}", 200,
-            data={
-                "briefing_post_enabled": True
+    # Test 12: PATCH workspace (update name, branding, business_profile)
+    success, updated_ws = tester.test(
+        "PATCH /api/workspaces/{id} (update settings)",
+        "PATCH", f"/workspaces/{tester.workspace_id}", 200,
+        data={
+            "name": "Updated Test Business",
+            "branding": {
+                "logo_url": "https://example.com/logo.png",
+                "primary_color": "#FF5733",
+                "accent_color": "#33FF57"
+            },
+            "business_profile": {
+                "mission": "To provide excellent coffee subscriptions",
+                "vision": "A world where everyone has great coffee",
+                "values": ["Quality", "Sustainability", "Customer Focus"],
+                "services": ["Coffee subscriptions", "Barista training", "Equipment sales"],
+                "about": "We are a premium coffee subscription service",
+                "industry": "Food & Beverage"
             }
+        },
+        workspace=False
+    )
+    
+    if success and updated_ws:
+        print(f"   Updated workspace name: {updated_ws.get('name')}")
+        bp = updated_ws.get('business_profile', {})
+        print(f"   Mission: {bp.get('mission')}")
+        print(f"   Services: {bp.get('services')}")
+    
+    # Test 13: POST workspace invite
+    success, _ = tester.test(
+        "POST /api/workspaces/{id}/invite",
+        "POST", f"/workspaces/{tester.workspace_id}/invite", 200,
+        data={"email": "teammate@example.com"},
+        workspace=False
+    )
+    
+    if success:
+        print("   ✓ Invited teammate@example.com")
+    
+    # Test 14: POST workspace reset-demo
+    success, _ = tester.test(
+        "POST /api/workspaces/{id}/reset-demo",
+        "POST", f"/workspaces/{tester.workspace_id}/reset-demo", 200,
+        workspace=False
+    )
+    
+    if success:
+        print("   ✓ Reset demo data")
+        
+        # Verify data was cleared
+        success, emp_after_reset = tester.test(
+            "GET /api/employees (after reset - should be empty)",
+            "GET", "/employees", 200
         )
         
-        if success and updated:
-            print(f"   ✓ Briefing posting enabled for employee")
-            
-            # Test 26: Run briefing with posting enabled
-            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/employees/{emp_id}/briefings/run (with posting)")
-            tester.tests_run += 1
-            
-            try:
-                url = f"{BASE_URL}/employees/{emp_id}/briefings/run"
-                response = requests.post(url, headers={'Content-Type': 'application/json'}, timeout=30)
-                
-                if response.status_code == 200:
-                    briefing = response.json()
-                    posted_thread_id = briefing.get('posted_thread_id')
-                    
-                    if posted_thread_id:
-                        print("✅ PASS - Briefing posted to thread")
-                        print(f"   Posted to thread: {posted_thread_id}")
-                        tester.tests_passed += 1
-                        tester.results.append({"test": "Briefing delivery", "status": "PASS", "code": 200})
-                        
-                        # Test 27: Verify thread exists and has briefing message
-                        success, thread = tester.test(
-                            "GET /api/threads (verify briefing thread exists)",
-                            "GET", "/threads", 200,
-                            params={"employee_id": emp_id}
-                        )
-                        
-                        if success and thread:
-                            briefing_thread = next((t for t in thread if t.get('id') == posted_thread_id), None)
-                            if briefing_thread:
-                                print(f"   ✓ Briefing thread exists: {briefing_thread.get('title')}")
-                                
-                                # Check if it's the auto-created "☀️ Daily Briefings" thread
-                                if "☀️ Daily Briefings" in briefing_thread.get('title', ''):
-                                    print(f"   ✓ Auto-created '☀️ Daily Briefings' thread")
-                                
-                                # Test 28: Verify message in thread
-                                success, messages = tester.test(
-                                    "GET /api/threads/{id}/messages (verify briefing message)",
-                                    "GET", f"/threads/{posted_thread_id}/messages", 200
-                                )
-                                
-                                if success and messages:
-                                    briefing_msg = next((m for m in messages if 'Daily Briefing' in m.get('text', '')), None)
-                                    if briefing_msg:
-                                        print(f"   ✓ Briefing message found in thread")
-                                        print(f"   ✓ Message employee_id: {briefing_msg.get('employee_id')}")
-                                    else:
-                                        print(f"   ❌ Briefing message not found in thread")
-                    else:
-                        print(f"❌ FAIL - Briefing response missing posted_thread_id")
-                        tester.results.append({"test": "Briefing delivery", "status": "FAIL", "code": 200})
-                else:
-                    print(f"❌ FAIL - Status: {response.status_code}")
-                    tester.results.append({"test": "Briefing delivery", "status": "FAIL", "code": response.status_code})
-                    
-            except Exception as e:
-                print(f"❌ FAIL - Exception: {str(e)}")
-                tester.results.append({"test": "Briefing delivery", "status": "FAIL", "error": str(e)})
+        if success:
+            if len(emp_after_reset) == 0:
+                print("   ✓ Employees cleared after reset")
+            else:
+                print(f"   ⚠ Still has {len(emp_after_reset)} employees after reset")
     
-    # ========== CHAT STREAMING WITH EMPLOYEE PERSONA ==========
+    # ========== BUSINESS PROFILE GROUNDING TESTS ==========
     print("\n" + "="*60)
-    print("💭 CHAT STREAMING (Verify employee persona)")
+    print("🧠 BUSINESS PROFILE GROUNDING")
     print("="*60)
     
-    if len(tester.thread_ids) > 0:
-        thread_id = tester.thread_ids[0]
+    # First, set business profile with specific services
+    success, _ = tester.test(
+        "PATCH /api/workspaces/{id} (set business profile)",
+        "PATCH", f"/workspaces/{tester.workspace_id}", 200,
+        data={
+            "business_profile": {
+                "mission": "To deliver the finest coffee subscriptions worldwide",
+                "services": ["Premium coffee subscriptions", "Coffee equipment rental", "Barista masterclasses"],
+                "industry": "Coffee & Beverages"
+            }
+        },
+        workspace=False
+    )
+    
+    # Create an employee to chat with
+    success, test_emp = tester.test(
+        "POST /api/employees (for grounding test)",
+        "POST", "/employees", 200,
+        data={"name": "Bob", "role": "Customer Service", "tone": "helpful", "expertise": ["Customer Support"]}
+    )
+    
+    test_emp_id = test_emp.get('id') if test_emp else None
+    
+    # Create a thread
+    test_thread_id = None
+    if test_emp_id:
+        success, test_thread = tester.test(
+            "POST /api/threads (for grounding test)",
+            "POST", "/threads", 200,
+            data={"employee_id": test_emp_id, "title": "Grounding Test"}
+        )
         
-        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (SSE streaming)")
+        test_thread_id = test_thread.get('id') if test_thread else None
+    
+    # Test 15: Chat asking about business services (should reflect business_profile)
+    if test_thread_id:
+        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (business profile grounding)")
         tester.tests_run += 1
         
         try:
@@ -681,23 +380,17 @@ def main():
             response = requests.post(
                 url,
                 json={
-                    "thread_id": thread_id,
-                    "message": "Hello! What's your name and role?",
+                    "thread_id": test_thread_id,
+                    "message": "What services does this business offer?",
                     "web_search": False
                 },
-                headers={'Content-Type': 'application/json'},
+                headers=tester.headers(),
                 stream=True,
                 timeout=30
             )
             
             if response.status_code == 200:
-                print("✅ PASS - Status: 200")
-                print("   Streaming response:")
-                
-                delta_count = 0
-                done_received = False
                 full_response = ""
-                
                 for line in response.iter_lines():
                     if line:
                         line_str = line.decode('utf-8')
@@ -705,60 +398,169 @@ def main():
                             try:
                                 data = json.loads(line_str[6:])
                                 if data.get('type') == 'delta':
-                                    delta_count += 1
                                     full_response += data.get('content', '')
-                                    if delta_count <= 3:
-                                        print(f"   Delta: {data.get('content', '')[:50]}")
-                                elif data.get('type') == 'tool':
-                                    print(f"   Tool used: {data.get('name')}")
                                 elif data.get('type') == 'done':
-                                    done_received = True
-                                    print(f"   Stream complete. Message ID: {data.get('message_id')}")
                                     break
                             except json.JSONDecodeError:
                                 pass
                 
-                if done_received and delta_count > 0:
-                    tester.tests_passed += 1
-                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "PASS", "code": 200})
-                    print(f"   Total deltas received: {delta_count}")
+                # Check if response mentions the configured services
+                if "coffee subscription" in full_response.lower() or "barista" in full_response.lower():
+                    print("✅ PASS - Business profile grounding working")
+                    print(f"   Response reflects configured services")
                     print(f"   Response preview: {full_response[:200]}...")
+                    tester.tests_passed += 1
+                    tester.results.append({"test": "Business profile grounding", "status": "PASS", "code": 200})
                 else:
-                    print(f"❌ FAIL - Stream incomplete (deltas: {delta_count}, done: {done_received})")
-                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": 200})
+                    print(f"❌ FAIL - Response doesn't reflect business profile")
+                    print(f"   Response: {full_response[:300]}")
+                    tester.results.append({"test": "Business profile grounding", "status": "FAIL", "code": 200})
             else:
                 print(f"❌ FAIL - Status: {response.status_code}")
-                tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": response.status_code})
+                tester.results.append({"test": "Business profile grounding", "status": "FAIL", "code": response.status_code})
                 
         except Exception as e:
             print(f"❌ FAIL - Exception: {str(e)}")
-            tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "error": str(e)})
+            tester.results.append({"test": "Business profile grounding", "status": "FAIL", "error": str(e)})
     
-    # ========== CLEANUP ==========
+    # ========== PUBLIC FRONT DOOR TESTS ==========
     print("\n" + "="*60)
-    print("🧹 CLEANUP")
+    print("🚪 PUBLIC FRONT DOOR (No Auth)")
     print("="*60)
     
-    # Delete test tasks
-    if task1_id:
-        requests.delete(f"{BASE_URL}/tasks/{task1_id}")
-    if task2_id:
-        requests.delete(f"{BASE_URL}/tasks/{task2_id}")
-    
-    # Delete test threads
-    for thread_id in tester.thread_ids:
-        requests.delete(f"{BASE_URL}/threads/{thread_id}")
-    
-    # Delete library doc
-    if library_doc_id:
-        requests.delete(f"{BASE_URL}/documents/{library_doc_id}")
-    
-    # Delete test employee (if we created one and there are multiple)
-    if new_emp_id and len(tester.employee_ids) > 1:
+    # First, enable public front door
+    public_emp_id = test_emp_id
+    if public_emp_id:
         success, _ = tester.test(
-            "DELETE /api/employees/{id} (cleanup)",
-            "DELETE", f"/employees/{new_emp_id}", 200
+            "PATCH /api/workspaces/{id} (enable public)",
+            "PATCH", f"/workspaces/{tester.workspace_id}", 200,
+            data={
+                "public_enabled": True,
+                "public_employee_id": public_emp_id,
+                "lead_capture_enabled": True,
+                "greeting": "Welcome! How can we help you today?"
+            },
+            workspace=False
         )
+        
+        if success:
+            print("   ✓ Public front door enabled")
+    
+    # Test 16: GET /api/public/{slug} (no auth)
+    if tester.workspace_slug:
+        success, public_meta = tester.test(
+            "GET /api/public/{slug} (no auth)",
+            "GET", f"/public/{tester.workspace_slug}", 200,
+            auth=False, workspace=False
+        )
+        
+        if success and public_meta:
+            print(f"   Business name: {public_meta.get('name')}")
+            print(f"   Greeting: {public_meta.get('greeting')}")
+            print(f"   Lead capture: {public_meta.get('lead_capture_enabled')}")
+            emp = public_meta.get('employee', {})
+            if emp:
+                print(f"   Employee: {emp.get('name')} - {emp.get('role')}")
+    
+    # Test 17: POST /api/public/{slug}/chat (SSE streaming, no auth)
+    if tester.workspace_slug:
+        visitor_id = str(uuid.uuid4())
+        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/public/{tester.workspace_slug}/chat (no auth)")
+        tester.tests_run += 1
+        
+        try:
+            url = f"{BASE_URL}/public/{tester.workspace_slug}/chat"
+            response = requests.post(
+                url,
+                json={
+                    "visitor_id": visitor_id,
+                    "message": "Hello! What services do you offer?"
+                },
+                headers={'Content-Type': 'application/json'},
+                stream=True,
+                timeout=30
+            )
+            
+            if response.status_code == 200:
+                full_response = ""
+                done_received = False
+                for line in response.iter_lines():
+                    if line:
+                        line_str = line.decode('utf-8')
+                        if line_str.startswith('data: '):
+                            try:
+                                data = json.loads(line_str[6:])
+                                if data.get('type') == 'delta':
+                                    full_response += data.get('content', '')
+                                elif data.get('type') == 'done':
+                                    done_received = True
+                                    break
+                            except json.JSONDecodeError:
+                                pass
+                
+                if done_received and len(full_response) > 0:
+                    print("✅ PASS - Public chat streaming working")
+                    print(f"   Response length: {len(full_response)} chars")
+                    print(f"   Response preview: {full_response[:200]}...")
+                    tester.tests_passed += 1
+                    tester.results.append({"test": "Public chat SSE", "status": "PASS", "code": 200})
+                else:
+                    print(f"❌ FAIL - Stream incomplete")
+                    tester.results.append({"test": "Public chat SSE", "status": "FAIL", "code": 200})
+            else:
+                print(f"❌ FAIL - Status: {response.status_code}")
+                tester.results.append({"test": "Public chat SSE", "status": "FAIL", "code": response.status_code})
+                
+        except Exception as e:
+            print(f"❌ FAIL - Exception: {str(e)}")
+            tester.results.append({"test": "Public chat SSE", "status": "FAIL", "error": str(e)})
+    
+    # Test 18: POST /api/public/{slug}/lead (no auth)
+    if tester.workspace_slug:
+        success, lead = tester.test(
+            "POST /api/public/{slug}/lead (no auth)",
+            "POST", f"/public/{tester.workspace_slug}/lead", 200,
+            data={
+                "visitor_id": visitor_id,
+                "name": "John Doe",
+                "email": "john@example.com",
+                "message": "I'm interested in your coffee subscriptions"
+            },
+            auth=False, workspace=False
+        )
+        
+        if success and lead:
+            print(f"   Lead captured: {lead.get('name')} ({lead.get('email')})")
+    
+    # Test 19: GET /api/leads (auth required - admin view)
+    success, leads = tester.test(
+        "GET /api/leads (auth required)",
+        "GET", "/leads", 200
+    )
+    
+    if success and leads:
+        print(f"   Found {len(leads)} lead(s)")
+        if len(leads) > 0:
+            print(f"   Latest lead: {leads[0].get('name')} - {leads[0].get('email')}")
+    
+    # Test 20: GET /api/public/{slug} when public_enabled=false (should 404)
+    # Disable public first
+    success, _ = tester.test(
+        "PATCH /api/workspaces/{id} (disable public)",
+        "PATCH", f"/workspaces/{tester.workspace_id}", 200,
+        data={"public_enabled": False},
+        workspace=False
+    )
+    
+    if success and tester.workspace_slug:
+        success, _ = tester.test(
+            "GET /api/public/{slug} (disabled - should 404)",
+            "GET", f"/public/{tester.workspace_slug}", 404,
+            auth=False, workspace=False
+        )
+        
+        if success:
+            print("   ✓ Correctly returned 404 when public disabled")
     
     # ========== SUMMARY ==========
     tester.print_summary()

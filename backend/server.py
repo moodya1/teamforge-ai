@@ -1,14 +1,15 @@
-from fastapi import FastAPI, APIRouter, HTTPException, UploadFile, File
+from fastapi import FastAPI, APIRouter, HTTPException, UploadFile, File, Request, Depends
 from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import re
 import json
 import asyncio
 import logging
 from pathlib import Path
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ load_dotenv(ROOT_DIR / '.env')
 
 import llm_service
 import document_service
+import auth as auth_mod
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
@@ -28,6 +30,8 @@ api_router = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("digital_employee")
+
+get_current_user = auth_mod.make_current_user_dep(db)
 
 
 # ----------------------------- Helpers -----------------------------
@@ -42,7 +46,118 @@ def clean(doc: dict) -> dict:
     return doc
 
 
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s or "workspace"
+
+
+async def unique_slug(base: str) -> str:
+    slug = slugify(base)
+    candidate = slug
+    i = 1
+    while await db.workspaces.find_one({"slug": candidate}):
+        i += 1
+        candidate = f"{slug}-{i}"
+    return candidate
+
+
+def has_access(user: dict, ws: dict) -> bool:
+    if not ws:
+        return False
+    if ws.get("owner_user_id") == user.get("id"):
+        return True
+    return user.get("email", "").lower() in [e.lower() for e in ws.get("member_emails", [])]
+
+
+async def workspaces_for(user: dict) -> List[dict]:
+    q = {"$or": [
+        {"owner_user_id": user["id"]},
+        {"member_emails": {"$in": [user["email"].lower()]}},
+    ]}
+    return await db.workspaces.find(q, {"_id": 0}).sort("created_at", 1).to_list(200)
+
+
+async def get_active_workspace(request: Request, user: dict = Depends(get_current_user)) -> dict:
+    wsid = request.headers.get("X-Workspace-Id")
+    ws = None
+    if wsid:
+        ws = await db.workspaces.find_one({"id": wsid}, {"_id": 0})
+    if not ws:
+        mine = await workspaces_for(user)
+        ws = mine[0] if mine else None
+    if not ws or not has_access(user, ws):
+        raise HTTPException(status_code=403, detail="No access to this workspace")
+    return ws
+
+
+def business_memory(ws: dict) -> List[dict]:
+    bp = ws.get("business_profile") or {}
+    parts = []
+    if ws.get("name"):
+        parts.append(f"Business name: {ws['name']}")
+    if bp.get("industry"):
+        parts.append(f"Industry: {bp['industry']}")
+    if bp.get("about"):
+        parts.append(f"About: {bp['about']}")
+    if bp.get("mission"):
+        parts.append(f"Mission: {bp['mission']}")
+    if bp.get("vision"):
+        parts.append(f"Vision: {bp['vision']}")
+    if bp.get("values"):
+        parts.append("Values: " + ", ".join(bp["values"]))
+    if bp.get("services"):
+        parts.append("Services offered: " + ", ".join(bp["services"]))
+    if not parts:
+        return []
+    return [{"content": "[BUSINESS PROFILE] " + " | ".join(parts), "category": "Business"}]
+
+
 # ----------------------------- Models -----------------------------
+class RegisterIn(BaseModel):
+    email: str
+    password: str
+    name: Optional[str] = ""
+    business_name: Optional[str] = ""
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class WorkspaceIn(BaseModel):
+    name: str
+
+
+class BrandingIn(BaseModel):
+    logo_url: Optional[str] = None
+    primary_color: Optional[str] = None
+    accent_color: Optional[str] = None
+
+
+class BusinessProfileIn(BaseModel):
+    mission: Optional[str] = None
+    vision: Optional[str] = None
+    values: Optional[List[str]] = None
+    services: Optional[List[str]] = None
+    about: Optional[str] = None
+    industry: Optional[str] = None
+
+
+class WorkspaceUpdate(BaseModel):
+    name: Optional[str] = None
+    branding: Optional[BrandingIn] = None
+    business_profile: Optional[BusinessProfileIn] = None
+    public_enabled: Optional[bool] = None
+    public_employee_id: Optional[str] = None
+    lead_capture_enabled: Optional[bool] = None
+    greeting: Optional[str] = None
+
+
+class InviteIn(BaseModel):
+    email: str
+
+
 class EmployeeIn(BaseModel):
     name: str
     role: str
@@ -52,7 +167,7 @@ class EmployeeIn(BaseModel):
     instructions: Optional[str] = ""
     avatar: Optional[str] = ""
     briefing_enabled: bool = False
-    briefing_time: Optional[str] = "08:00"  # HH:MM server time
+    briefing_time: Optional[str] = "08:00"
     briefing_instructions: Optional[str] = ""
     briefing_post_enabled: bool = False
     briefing_thread_id: Optional[str] = None
@@ -121,77 +236,203 @@ class TaskUpdate(BaseModel):
     due_date: Optional[str] = None
 
 
-# ----------------------------- Migration -----------------------------
-async def migrate_singleton_employee():
-    """Migrate the old singleton employee to the employees collection."""
-    count = await db.employees.count_documents({})
-    if count > 0:
-        return
-    old = await db.employee.find_one({"_id_key": "singleton"})
-    if old:
-        old = clean(dict(old))
-        old.pop("_id_key", None)
-        emp_id = old.get("id") or str(uuid.uuid4())
-        old["id"] = emp_id
-        old.setdefault("briefing_enabled", False)
-        old.setdefault("briefing_time", "08:00")
-        old.setdefault("briefing_instructions", "")
-        old.setdefault("created_at", now_iso())
-        old["updated_at"] = now_iso()
-        await db.employees.insert_one(dict(old))
-        # attach orphan threads/tasks to this employee
-        await db.threads.update_many({"employee_id": {"$exists": False}}, {"$set": {"employee_id": emp_id}})
-        await db.tasks.update_many({"employee_id": {"$exists": False}}, {"$set": {"employee_id": emp_id}})
-        logger.info(f"Migrated singleton employee -> {emp_id}")
+class PublicChatIn(BaseModel):
+    visitor_id: str
+    message: str
+
+
+class LeadIn(BaseModel):
+    visitor_id: str
+    name: Optional[str] = ""
+    email: Optional[str] = ""
+    message: Optional[str] = ""
+
+
+# ----------------------------- Auth -----------------------------
+def _public_user(u: dict) -> dict:
+    u = dict(u)
+    u.pop("_id", None)
+    u.pop("password_hash", None)
+    return u
+
+
+async def _create_workspace(owner: dict, name: str) -> dict:
+    ws = {
+        "id": str(uuid.uuid4()),
+        "owner_user_id": owner["id"],
+        "name": name or "My Business",
+        "slug": await unique_slug(name or "business"),
+        "branding": {"logo_url": "", "primary_color": "#12463A", "accent_color": "#C8F169"},
+        "business_profile": {"mission": "", "vision": "", "values": [], "services": [], "about": "", "industry": ""},
+        "public_enabled": False,
+        "public_employee_id": None,
+        "lead_capture_enabled": True,
+        "greeting": "Hi! 👋 How can I help you today?",
+        "member_emails": [],
+        "created_at": now_iso(),
+    }
+    await db.workspaces.insert_one(dict(ws))
+    return clean(ws)
+
+
+@api_router.post("/auth/register")
+async def register(payload: RegisterIn):
+    email = payload.email.strip().lower()
+    if not email or not payload.password:
+        raise HTTPException(400, "Email and password are required.")
+    if len(payload.password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters.")
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(400, "An account with this email already exists.")
+    user = {
+        "id": str(uuid.uuid4()),
+        "email": email,
+        "name": payload.name or email.split("@")[0],
+        "password_hash": auth_mod.hash_password(payload.password),
+        "role": "owner",
+        "created_at": now_iso(),
+    }
+    await db.users.insert_one(dict(user))
+    ws = await _create_workspace(user, payload.business_name or f"{user['name']}'s Workspace")
+    token = auth_mod.create_access_token(user["id"], email)
+    return {"token": token, "user": _public_user(user), "workspace": ws}
+
+
+@api_router.post("/auth/login")
+async def login(payload: LoginIn):
+    email = payload.email.strip().lower()
+    user = await db.users.find_one({"email": email})
+    if not user or not auth_mod.verify_password(payload.password, user.get("password_hash", "")):
+        raise HTTPException(401, "Invalid email or password.")
+    token = auth_mod.create_access_token(user["id"], email)
+    return {"token": token, "user": _public_user(user)}
+
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return {"user": _public_user(user)}
+
+
+# ----------------------------- Workspaces -----------------------------
+@api_router.get("/workspaces")
+async def list_workspaces(user: dict = Depends(get_current_user)):
+    return await workspaces_for(user)
+
+
+@api_router.post("/workspaces")
+async def create_workspace(payload: WorkspaceIn, user: dict = Depends(get_current_user)):
+    return await _create_workspace(user, payload.name)
+
+
+@api_router.get("/workspaces/{workspace_id}")
+async def get_workspace(workspace_id: str, user: dict = Depends(get_current_user)):
+    ws = await db.workspaces.find_one({"id": workspace_id}, {"_id": 0})
+    if not ws or not has_access(user, ws):
+        raise HTTPException(404, "Workspace not found")
+    return ws
+
+
+@api_router.patch("/workspaces/{workspace_id}")
+async def update_workspace(workspace_id: str, payload: WorkspaceUpdate, user: dict = Depends(get_current_user)):
+    ws = await db.workspaces.find_one({"id": workspace_id})
+    if not ws or not has_access(user, ws):
+        raise HTTPException(404, "Workspace not found")
+    update = {}
+    data = payload.model_dump(exclude_none=True)
+    if "name" in data:
+        update["name"] = data["name"]
+    if "branding" in data:
+        update["branding"] = {**ws.get("branding", {}), **data["branding"]}
+    if "business_profile" in data:
+        update["business_profile"] = {**ws.get("business_profile", {}), **data["business_profile"]}
+    for k in ["public_enabled", "public_employee_id", "lead_capture_enabled", "greeting"]:
+        if k in data:
+            update[k] = data[k]
+    if update:
+        await db.workspaces.update_one({"id": workspace_id}, {"$set": update})
+    return clean(await db.workspaces.find_one({"id": workspace_id}))
+
+
+@api_router.post("/workspaces/{workspace_id}/invite")
+async def invite_member(workspace_id: str, payload: InviteIn, user: dict = Depends(get_current_user)):
+    ws = await db.workspaces.find_one({"id": workspace_id})
+    if not ws or ws.get("owner_user_id") != user["id"]:
+        raise HTTPException(403, "Only the owner can invite members.")
+    email = payload.email.strip().lower()
+    await db.workspaces.update_one({"id": workspace_id}, {"$addToSet": {"member_emails": email}})
+    return clean(await db.workspaces.find_one({"id": workspace_id}))
+
+
+@api_router.post("/workspaces/{workspace_id}/reset-demo")
+async def reset_demo(workspace_id: str, user: dict = Depends(get_current_user)):
+    ws = await db.workspaces.find_one({"id": workspace_id})
+    if not ws or ws.get("owner_user_id") != user["id"]:
+        raise HTTPException(403, "Only the owner can reset data.")
+    threads = await db.threads.find({"workspace_id": workspace_id}).to_list(5000)
+    tids = [t["id"] for t in threads]
+    if tids:
+        await db.messages.delete_many({"thread_id": {"$in": tids}})
+    for coll in ["employees", "threads", "tasks", "memories", "documents", "briefings", "leads"]:
+        await db[coll].delete_many({"workspace_id": workspace_id})
+    await db.workspaces.update_one({"id": workspace_id}, {"$set": {"public_employee_id": None}})
+    return {"ok": True}
 
 
 # ----------------------------- Employees -----------------------------
 @api_router.get("/employees")
-async def list_employees():
-    return await db.employees.find({}, {"_id": 0}).sort("created_at", 1).to_list(100)
+async def list_employees(ws: dict = Depends(get_active_workspace)):
+    return await db.employees.find({"workspace_id": ws["id"]}, {"_id": 0}).sort("created_at", 1).to_list(100)
 
 
 @api_router.post("/employees")
-async def create_employee(payload: EmployeeIn):
+async def create_employee(payload: EmployeeIn, ws: dict = Depends(get_active_workspace)):
     doc = payload.model_dump()
     doc["id"] = str(uuid.uuid4())
+    doc["workspace_id"] = ws["id"]
     doc["created_at"] = now_iso()
     doc["updated_at"] = now_iso()
     await db.employees.insert_one(dict(doc))
+    # if workspace has no public employee yet, default to this one
+    if not ws.get("public_employee_id"):
+        await db.workspaces.update_one({"id": ws["id"]}, {"$set": {"public_employee_id": doc["id"]}})
     return clean(doc)
 
 
-@api_router.get("/employees/{employee_id}")
-async def get_employee(employee_id: str):
-    emp = await db.employees.find_one({"id": employee_id}, {"_id": 0})
+async def _get_employee(emp_id: str, ws: dict):
+    emp = await db.employees.find_one({"id": emp_id, "workspace_id": ws["id"]})
     if not emp:
         raise HTTPException(404, "Employee not found")
     return emp
 
 
+@api_router.get("/employees/{employee_id}")
+async def get_employee(employee_id: str, ws: dict = Depends(get_active_workspace)):
+    return clean(dict(await _get_employee(employee_id, ws)))
+
+
 @api_router.patch("/employees/{employee_id}")
-async def update_employee(employee_id: str, payload: EmployeeUpdate):
+async def update_employee(employee_id: str, payload: EmployeeUpdate, ws: dict = Depends(get_active_workspace)):
+    await _get_employee(employee_id, ws)
     update = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")
     update["updated_at"] = now_iso()
-    res = await db.employees.update_one({"id": employee_id}, {"$set": update})
-    if res.matched_count == 0:
-        raise HTTPException(404, "Employee not found")
+    await db.employees.update_one({"id": employee_id, "workspace_id": ws["id"]}, {"$set": update})
     return clean(await db.employees.find_one({"id": employee_id}))
 
 
 @api_router.delete("/employees/{employee_id}")
-async def delete_employee(employee_id: str):
-    total = await db.employees.count_documents({})
+async def delete_employee(employee_id: str, ws: dict = Depends(get_active_workspace)):
+    total = await db.employees.count_documents({"workspace_id": ws["id"]})
     if total <= 1:
         raise HTTPException(400, "You must keep at least one employee.")
+    await _get_employee(employee_id, ws)
     await db.employees.delete_one({"id": employee_id})
-    threads = await db.threads.find({"employee_id": employee_id}).to_list(1000)
+    threads = await db.threads.find({"employee_id": employee_id, "workspace_id": ws["id"]}).to_list(1000)
     tids = [t["id"] for t in threads]
-    await db.threads.delete_many({"employee_id": employee_id})
-    await db.tasks.delete_many({"employee_id": employee_id})
-    await db.briefings.delete_many({"employee_id": employee_id})
+    await db.threads.delete_many({"employee_id": employee_id, "workspace_id": ws["id"]})
+    await db.tasks.delete_many({"employee_id": employee_id, "workspace_id": ws["id"]})
+    await db.briefings.delete_many({"employee_id": employee_id, "workspace_id": ws["id"]})
     if tids:
         await db.messages.delete_many({"thread_id": {"$in": tids}})
         await db.documents.delete_many({"thread_id": {"$in": tids}})
@@ -200,17 +441,26 @@ async def delete_employee(employee_id: str):
 
 # ----------------------------- Threads -----------------------------
 @api_router.get("/threads")
-async def list_threads(employee_id: Optional[str] = None):
-    q = {"employee_id": employee_id} if employee_id else {}
+async def list_threads(employee_id: Optional[str] = None, is_public: Optional[bool] = None, ws: dict = Depends(get_active_workspace)):
+    q = {"workspace_id": ws["id"]}
+    if employee_id:
+        q["employee_id"] = employee_id
+    if is_public is True:
+        q["is_public"] = True
+    elif is_public is None:
+        q["is_public"] = {"$ne": True}
     return await db.threads.find(q, {"_id": 0}).sort("updated_at", -1).to_list(500)
 
 
 @api_router.post("/threads")
-async def create_thread(payload: ThreadIn):
+async def create_thread(payload: ThreadIn, ws: dict = Depends(get_active_workspace)):
+    await _get_employee(payload.employee_id, ws)
     doc = {
         "id": str(uuid.uuid4()),
+        "workspace_id": ws["id"],
         "employee_id": payload.employee_id,
         "title": payload.title or "New Conversation",
+        "is_public": False,
         "created_at": now_iso(),
         "updated_at": now_iso(),
     }
@@ -218,18 +468,23 @@ async def create_thread(payload: ThreadIn):
     return clean(doc)
 
 
-@api_router.patch("/threads/{thread_id}")
-async def update_thread(thread_id: str, payload: ThreadUpdate):
-    res = await db.threads.update_one(
-        {"id": thread_id}, {"$set": {"title": payload.title, "updated_at": now_iso()}}
-    )
-    if res.matched_count == 0:
+async def _get_thread(thread_id: str, ws: dict):
+    thread = await db.threads.find_one({"id": thread_id, "workspace_id": ws["id"]})
+    if not thread:
         raise HTTPException(404, "Thread not found")
+    return thread
+
+
+@api_router.patch("/threads/{thread_id}")
+async def update_thread(thread_id: str, payload: ThreadUpdate, ws: dict = Depends(get_active_workspace)):
+    await _get_thread(thread_id, ws)
+    await db.threads.update_one({"id": thread_id}, {"$set": {"title": payload.title, "updated_at": now_iso()}})
     return clean(await db.threads.find_one({"id": thread_id}))
 
 
 @api_router.delete("/threads/{thread_id}")
-async def delete_thread(thread_id: str):
+async def delete_thread(thread_id: str, ws: dict = Depends(get_active_workspace)):
+    await _get_thread(thread_id, ws)
     await db.threads.delete_one({"id": thread_id})
     await db.messages.delete_many({"thread_id": thread_id})
     await db.documents.delete_many({"thread_id": thread_id})
@@ -237,72 +492,54 @@ async def delete_thread(thread_id: str):
 
 
 @api_router.get("/threads/{thread_id}/messages")
-async def get_messages(thread_id: str):
+async def get_messages(thread_id: str, ws: dict = Depends(get_active_workspace)):
+    await _get_thread(thread_id, ws)
     return await db.messages.find({"thread_id": thread_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
 
 
 # ----------------------------- Chat (SSE) -----------------------------
-@api_router.post("/chat")
-async def chat(payload: ChatIn):
-    thread = await db.threads.find_one({"id": payload.thread_id})
-    if not thread:
-        raise HTTPException(404, "Thread not found")
-
-    employee = await db.employees.find_one({"id": thread.get("employee_id")})
-    if not employee:
+async def _run_chat_stream(thread, ws, message, web_search, responder_employee_id):
+    owner_emp = await db.employees.find_one({"id": thread.get("employee_id")})
+    if not owner_emp:
         raise HTTPException(400, "Employee for this thread not found")
-    employee = clean(dict(employee))
+    owner_emp = clean(dict(owner_emp))
 
-    # Handoff: allow a different teammate to answer in this thread
-    responder = employee
-    if payload.responder_employee_id and payload.responder_employee_id != employee.get("id"):
-        r = await db.employees.find_one({"id": payload.responder_employee_id})
+    responder = owner_emp
+    if responder_employee_id and responder_employee_id != owner_emp.get("id"):
+        r = await db.employees.find_one({"id": responder_employee_id, "workspace_id": ws["id"]})
         if r:
             responder = clean(dict(r))
 
-    memories = await db.memories.find({}, {"_id": 0}).to_list(200)
-    history = await db.messages.find({"thread_id": payload.thread_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
-    thread_docs = await db.documents.find({"thread_id": payload.thread_id}, {"_id": 0}).to_list(50)
-    library_docs = await db.documents.find({"scope": "library"}, {"_id": 0}).to_list(50)
+    memories = business_memory(ws) + await db.memories.find({"workspace_id": ws["id"]}, {"_id": 0}).to_list(200)
+    history = await db.messages.find({"thread_id": thread["id"]}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    thread_docs = await db.documents.find({"thread_id": thread["id"]}, {"_id": 0}).to_list(50)
+    library_docs = await db.documents.find({"workspace_id": ws["id"], "scope": "library"}, {"_id": 0}).to_list(50)
     documents = library_docs + thread_docs
 
-    user_msg = {
-        "id": str(uuid.uuid4()),
-        "thread_id": payload.thread_id,
-        "role": "user",
-        "text": payload.message,
-        "created_at": now_iso(),
-    }
-    await db.messages.insert_one(dict(user_msg))
+    await db.messages.insert_one({
+        "id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "user",
+        "text": message, "created_at": now_iso(),
+    })
 
     if len(history) == 0 and (thread.get("title") in (None, "", "New Conversation")):
         try:
-            title = await llm_service.suggest_thread_title(payload.message)
-            await db.threads.update_one({"id": payload.thread_id}, {"$set": {"title": title}})
+            title = await llm_service.suggest_thread_title(message)
+            await db.threads.update_one({"id": thread["id"]}, {"$set": {"title": title}})
         except Exception as e:
             logger.warning(f"title gen failed: {e}")
 
-    async def event_generator():
-        collected = []
-        tools_used = []
+    async def gen():
+        collected, tools_used = [], []
         try:
             responder_ctx = dict(responder)
-            if responder.get("id") != employee.get("id"):
-                note = (
-                    f"\n\n[TEAM HANDOFF] You ({responder.get('name')}, {responder.get('role')}) "
-                    f"have been brought into a conversation that {employee.get('name')} "
-                    f"({employee.get('role')}) has been handling. Review the history above and "
-                    "contribute your expertise directly. Briefly acknowledge you're stepping in."
+            if responder.get("id") != owner_emp.get("id"):
+                responder_ctx["instructions"] = (responder_ctx.get("instructions") or "") + (
+                    f"\n\n[TEAM HANDOFF] You ({responder.get('name')}) have been brought into a "
+                    f"conversation {owner_emp.get('name')} was handling. Review the history and contribute your expertise."
                 )
-                responder_ctx["instructions"] = (responder_ctx.get("instructions") or "") + note
             async for ev in llm_service.stream_reply(
-                session_id=payload.thread_id,
-                user_text=payload.message,
-                employee=responder_ctx,
-                memories=memories,
-                history=history,
-                documents=documents,
-                use_web_search=payload.web_search,
+                session_id=thread["id"], user_text=message, employee=responder_ctx,
+                memories=memories, history=history, documents=documents, use_web_search=web_search,
             ):
                 if ev["type"] == "delta":
                     collected.append(ev["content"])
@@ -311,81 +548,80 @@ async def chat(payload: ChatIn):
                     tools_used.append(ev["name"])
                     yield f"data: {json.dumps({'type': 'tool', 'name': ev['name']})}\n\n"
             reply = "".join(collected)
-            assistant_msg = {
-                "id": str(uuid.uuid4()),
-                "thread_id": payload.thread_id,
-                "role": "assistant",
-                "text": reply,
-                "tools_used": tools_used,
-                "employee_id": responder.get("id"),
-                "employee_name": responder.get("name"),
-                "employee_avatar": responder.get("avatar"),
-                "created_at": now_iso(),
+            msg = {
+                "id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
+                "text": reply, "tools_used": tools_used,
+                "employee_id": responder.get("id"), "employee_name": responder.get("name"),
+                "employee_avatar": responder.get("avatar"), "created_at": now_iso(),
             }
-            await db.messages.insert_one(dict(assistant_msg))
-            await db.threads.update_one({"id": payload.thread_id}, {"$set": {"updated_at": now_iso()}})
-            yield f"data: {json.dumps({'type': 'done', 'message_id': assistant_msg['id'], 'tools_used': tools_used, 'employee_id': responder.get('id'), 'employee_name': responder.get('name'), 'employee_avatar': responder.get('avatar')})}\n\n"
+            await db.messages.insert_one(dict(msg))
+            await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
+            yield f"data: {json.dumps({'type': 'done', 'message_id': msg['id'], 'tools_used': tools_used, 'employee_id': responder.get('id'), 'employee_name': responder.get('name'), 'employee_avatar': responder.get('avatar')})}\n\n"
         except Exception as e:
             logger.exception("chat stream error")
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
 
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
-    )
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
 
-# ----------------------------- Memories (shared across team) -----------------------------
+@api_router.post("/chat")
+async def chat(payload: ChatIn, ws: dict = Depends(get_active_workspace)):
+    thread = await _get_thread(payload.thread_id, ws)
+    return await _run_chat_stream(thread, ws, payload.message, payload.web_search, payload.responder_employee_id)
+
+
+# ----------------------------- Memories -----------------------------
 @api_router.get("/memories")
-async def list_memories():
-    return await db.memories.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+async def list_memories(ws: dict = Depends(get_active_workspace)):
+    return await db.memories.find({"workspace_id": ws["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
 
 @api_router.post("/memories")
-async def create_memory(payload: MemoryIn):
-    doc = {"id": str(uuid.uuid4()), "content": payload.content, "category": payload.category or "General", "created_at": now_iso()}
+async def create_memory(payload: MemoryIn, ws: dict = Depends(get_active_workspace)):
+    doc = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "content": payload.content,
+           "category": payload.category or "General", "created_at": now_iso()}
     await db.memories.insert_one(dict(doc))
     return clean(doc)
 
 
 @api_router.patch("/memories/{memory_id}")
-async def update_memory(memory_id: str, payload: MemoryUpdate):
+async def update_memory(memory_id: str, payload: MemoryUpdate, ws: dict = Depends(get_active_workspace)):
     update = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")
-    res = await db.memories.update_one({"id": memory_id}, {"$set": update})
+    res = await db.memories.update_one({"id": memory_id, "workspace_id": ws["id"]}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(404, "Memory not found")
     return clean(await db.memories.find_one({"id": memory_id}))
 
 
 @api_router.delete("/memories/{memory_id}")
-async def delete_memory(memory_id: str):
-    await db.memories.delete_one({"id": memory_id})
+async def delete_memory(memory_id: str, ws: dict = Depends(get_active_workspace)):
+    await db.memories.delete_one({"id": memory_id, "workspace_id": ws["id"]})
     return {"ok": True}
 
 
 @api_router.post("/threads/{thread_id}/extract-memory")
-async def extract_memory(thread_id: str):
-    thread = await db.threads.find_one({"id": thread_id})
-    employee = await db.employees.find_one({"id": thread.get("employee_id")}) if thread else None
+async def extract_memory(thread_id: str, ws: dict = Depends(get_active_workspace)):
+    thread = await _get_thread(thread_id, ws)
+    employee = await db.employees.find_one({"id": thread.get("employee_id")})
     history = await db.messages.find({"thread_id": thread_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     if not history:
         return {"added": [], "message": "No conversation to learn from yet."}
     facts = await llm_service.generate_memory_from_thread(history, clean(dict(employee)) if employee else {})
     added = []
     for f in facts:
-        if await db.memories.find_one({"content": f}):
+        if await db.memories.find_one({"content": f, "workspace_id": ws["id"]}):
             continue
-        doc = {"id": str(uuid.uuid4()), "content": f, "category": "Learned", "created_at": now_iso()}
+        doc = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "content": f, "category": "Learned", "created_at": now_iso()}
         await db.memories.insert_one(dict(doc))
         added.append(clean(doc))
     return {"added": added, "message": f"Learned {len(added)} new fact(s)."}
 
 
 # ----------------------------- Documents -----------------------------
-async def _store_document(data: bytes, filename: str, content_type, thread_id=None, scope="thread"):
+async def _store_document(data: bytes, filename: str, content_type, ws_id, thread_id=None, scope="thread"):
     kind = document_service.detect_kind(filename, content_type)
     if not kind:
         raise HTTPException(400, "Unsupported file type. Use PDF, DOCX, TXT or MD.")
@@ -397,17 +633,9 @@ async def _store_document(data: bytes, filename: str, content_type, thread_id=No
         raise HTTPException(400, f"Could not read file: {e}")
     if not text:
         raise HTTPException(400, "No readable text found in the document.")
-    doc = {
-        "id": str(uuid.uuid4()),
-        "thread_id": thread_id,
-        "scope": scope,
-        "name": filename,
-        "kind": kind,
-        "size": len(data),
-        "text": text,
-        "char_count": len(text),
-        "created_at": now_iso(),
-    }
+    doc = {"id": str(uuid.uuid4()), "workspace_id": ws_id, "thread_id": thread_id, "scope": scope,
+           "name": filename, "kind": kind, "size": len(data), "text": text,
+           "char_count": len(text), "created_at": now_iso()}
     await db.documents.insert_one(dict(doc))
     out = clean(dict(doc))
     out.pop("text", None)
@@ -415,39 +643,39 @@ async def _store_document(data: bytes, filename: str, content_type, thread_id=No
 
 
 @api_router.post("/threads/{thread_id}/documents")
-async def upload_document(thread_id: str, file: UploadFile = File(...)):
-    if not await db.threads.find_one({"id": thread_id}):
-        raise HTTPException(404, "Thread not found")
+async def upload_document(thread_id: str, file: UploadFile = File(...), ws: dict = Depends(get_active_workspace)):
+    await _get_thread(thread_id, ws)
     data = await file.read()
-    return await _store_document(data, file.filename, file.content_type, thread_id=thread_id, scope="thread")
+    return await _store_document(data, file.filename, file.content_type, ws["id"], thread_id=thread_id, scope="thread")
 
 
 @api_router.get("/threads/{thread_id}/documents")
-async def list_documents(thread_id: str):
+async def list_documents(thread_id: str, ws: dict = Depends(get_active_workspace)):
+    await _get_thread(thread_id, ws)
     return await db.documents.find({"thread_id": thread_id, "scope": "thread"}, {"_id": 0, "text": 0}).sort("created_at", -1).to_list(100)
 
 
 @api_router.post("/library/documents")
-async def upload_library_document(file: UploadFile = File(...)):
+async def upload_library_document(file: UploadFile = File(...), ws: dict = Depends(get_active_workspace)):
     data = await file.read()
-    return await _store_document(data, file.filename, file.content_type, thread_id=None, scope="library")
+    return await _store_document(data, file.filename, file.content_type, ws["id"], thread_id=None, scope="library")
 
 
 @api_router.get("/library/documents")
-async def list_library_documents():
-    return await db.documents.find({"scope": "library"}, {"_id": 0, "text": 0}).sort("created_at", -1).to_list(200)
+async def list_library_documents(ws: dict = Depends(get_active_workspace)):
+    return await db.documents.find({"workspace_id": ws["id"], "scope": "library"}, {"_id": 0, "text": 0}).sort("created_at", -1).to_list(200)
 
 
 @api_router.delete("/documents/{document_id}")
-async def delete_document(document_id: str):
-    await db.documents.delete_one({"id": document_id})
+async def delete_document(document_id: str, ws: dict = Depends(get_active_workspace)):
+    await db.documents.delete_one({"id": document_id, "workspace_id": ws["id"]})
     return {"ok": True}
 
 
-# ----------------------------- Tasks (per employee) -----------------------------
+# ----------------------------- Tasks -----------------------------
 @api_router.get("/tasks")
-async def list_tasks(employee_id: Optional[str] = None, thread_id: Optional[str] = None):
-    q = {}
+async def list_tasks(employee_id: Optional[str] = None, thread_id: Optional[str] = None, ws: dict = Depends(get_active_workspace)):
+    q = {"workspace_id": ws["id"]}
     if employee_id:
         q["employee_id"] = employee_id
     if thread_id:
@@ -456,9 +684,10 @@ async def list_tasks(employee_id: Optional[str] = None, thread_id: Optional[str]
 
 
 @api_router.post("/tasks")
-async def create_task(payload: TaskIn):
+async def create_task(payload: TaskIn, ws: dict = Depends(get_active_workspace)):
     doc = payload.model_dump()
     doc["id"] = str(uuid.uuid4())
+    doc["workspace_id"] = ws["id"]
     doc["created_at"] = now_iso()
     doc["updated_at"] = now_iso()
     await db.tasks.insert_one(dict(doc))
@@ -466,120 +695,242 @@ async def create_task(payload: TaskIn):
 
 
 @api_router.patch("/tasks/{task_id}")
-async def update_task(task_id: str, payload: TaskUpdate):
+async def update_task(task_id: str, payload: TaskUpdate, ws: dict = Depends(get_active_workspace)):
     update = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")
     update["updated_at"] = now_iso()
-    res = await db.tasks.update_one({"id": task_id}, {"$set": update})
+    res = await db.tasks.update_one({"id": task_id, "workspace_id": ws["id"]}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(404, "Task not found")
     return clean(await db.tasks.find_one({"id": task_id}))
 
 
 @api_router.delete("/tasks/{task_id}")
-async def delete_task(task_id: str):
-    await db.tasks.delete_one({"id": task_id})
+async def delete_task(task_id: str, ws: dict = Depends(get_active_workspace)):
+    await db.tasks.delete_one({"id": task_id, "workspace_id": ws["id"]})
     return {"ok": True}
 
 
 # ----------------------------- Briefings -----------------------------
-async def _run_briefing_for(employee: dict) -> dict:
-    memories = await db.memories.find({}, {"_id": 0}).to_list(200)
+async def _run_briefing_for(employee: dict, ws: dict) -> dict:
+    memories = business_memory(ws) + await db.memories.find({"workspace_id": ws["id"]}, {"_id": 0}).to_list(200)
     tasks = await db.tasks.find({"employee_id": employee["id"]}, {"_id": 0}).to_list(1000)
     content = await llm_service.generate_briefing(employee, memories, tasks, use_web_search=True)
-    doc = {
-        "id": str(uuid.uuid4()),
-        "employee_id": employee["id"],
-        "content": content,
-        "read": False,
-        "created_at": now_iso(),
-    }
+    doc = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "employee_id": employee["id"],
+           "content": content, "read": False, "created_at": now_iso()}
     await db.briefings.insert_one(dict(doc))
 
-    # Optionally deliver into a conversation thread
     if employee.get("briefing_post_enabled"):
         thread_id = employee.get("briefing_thread_id")
         thread = await db.threads.find_one({"id": thread_id}) if thread_id else None
         if not thread:
-            thread = {
-                "id": str(uuid.uuid4()),
-                "employee_id": employee["id"],
-                "title": "\u2600\ufe0f Daily Briefings",
-                "created_at": now_iso(),
-                "updated_at": now_iso(),
-            }
+            thread = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "employee_id": employee["id"],
+                      "title": "\u2600\ufe0f Daily Briefings", "is_public": False,
+                      "created_at": now_iso(), "updated_at": now_iso()}
             await db.threads.insert_one(dict(thread))
             await db.employees.update_one({"id": employee["id"]}, {"$set": {"briefing_thread_id": thread["id"]}})
         await db.messages.insert_one({
-            "id": str(uuid.uuid4()),
-            "thread_id": thread["id"],
-            "role": "assistant",
+            "id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
             "text": f"**Daily Briefing** \u2014 {datetime.now(timezone.utc).strftime('%b %d, %Y')}\n\n{content}",
-            "tools_used": [],
-            "employee_id": employee["id"],
-            "employee_name": employee.get("name"),
-            "employee_avatar": employee.get("avatar"),
-            "created_at": now_iso(),
-        })
+            "tools_used": [], "employee_id": employee["id"], "employee_name": employee.get("name"),
+            "employee_avatar": employee.get("avatar"), "created_at": now_iso()})
         await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
         doc["posted_thread_id"] = thread["id"]
-
     return clean(doc)
 
 
 @api_router.get("/employees/{employee_id}/briefings")
-async def list_briefings(employee_id: str):
-    return await db.briefings.find({"employee_id": employee_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
+async def list_briefings(employee_id: str, ws: dict = Depends(get_active_workspace)):
+    return await db.briefings.find({"employee_id": employee_id, "workspace_id": ws["id"]}, {"_id": 0}).sort("created_at", -1).to_list(100)
 
 
 @api_router.post("/employees/{employee_id}/briefings/run")
-async def run_briefing(employee_id: str):
-    employee = await db.employees.find_one({"id": employee_id})
-    if not employee:
-        raise HTTPException(404, "Employee not found")
-    return await _run_briefing_for(clean(dict(employee)))
+async def run_briefing(employee_id: str, ws: dict = Depends(get_active_workspace)):
+    employee = await _get_employee(employee_id, ws)
+    return await _run_briefing_for(clean(dict(employee)), ws)
 
 
 @api_router.patch("/briefings/{briefing_id}/read")
-async def mark_briefing_read(briefing_id: str):
-    await db.briefings.update_one({"id": briefing_id}, {"$set": {"read": True}})
+async def mark_briefing_read(briefing_id: str, ws: dict = Depends(get_active_workspace)):
+    await db.briefings.update_one({"id": briefing_id, "workspace_id": ws["id"]}, {"$set": {"read": True}})
     return {"ok": True}
 
 
 @api_router.delete("/briefings/{briefing_id}")
-async def delete_briefing(briefing_id: str):
-    await db.briefings.delete_one({"id": briefing_id})
+async def delete_briefing(briefing_id: str, ws: dict = Depends(get_active_workspace)):
+    await db.briefings.delete_one({"id": briefing_id, "workspace_id": ws["id"]})
     return {"ok": True}
 
 
-# ----------------------------- Scheduler loop -----------------------------
+# ----------------------------- Leads (admin view) -----------------------------
+@api_router.get("/leads")
+async def list_leads(ws: dict = Depends(get_active_workspace)):
+    return await db.leads.find({"workspace_id": ws["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+# ----------------------------- Public Front Door (no auth) -----------------------------
+async def _public_workspace(slug: str) -> dict:
+    ws = await db.workspaces.find_one({"slug": slug}, {"_id": 0})
+    if not ws or not ws.get("public_enabled"):
+        raise HTTPException(404, "This front door is not available.")
+    return ws
+
+
+@api_router.get("/public/{slug}")
+async def public_meta(slug: str):
+    ws = await _public_workspace(slug)
+    emp = None
+    if ws.get("public_employee_id"):
+        e = await db.employees.find_one({"id": ws["public_employee_id"]}, {"_id": 0})
+        if e:
+            emp = {"name": e.get("name"), "role": e.get("role"), "avatar": e.get("avatar")}
+    return {
+        "name": ws["name"],
+        "branding": ws.get("branding", {}),
+        "greeting": ws.get("greeting", "Hi! How can I help?"),
+        "lead_capture_enabled": ws.get("lead_capture_enabled", False),
+        "employee": emp,
+    }
+
+
+@api_router.post("/public/{slug}/lead")
+async def public_lead(slug: str, payload: LeadIn):
+    ws = await _public_workspace(slug)
+    doc = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "visitor_id": payload.visitor_id,
+           "name": payload.name or "", "email": payload.email or "", "message": payload.message or "",
+           "created_at": now_iso()}
+    await db.leads.insert_one(dict(doc))
+    return clean(doc)
+
+
+@api_router.post("/public/{slug}/chat")
+async def public_chat(slug: str, payload: PublicChatIn):
+    ws = await _public_workspace(slug)
+    emp = await db.employees.find_one({"id": ws.get("public_employee_id")})
+    if not emp:
+        raise HTTPException(400, "No public employee configured.")
+    emp = clean(dict(emp))
+
+    thread = await db.threads.find_one({"workspace_id": ws["id"], "is_public": True, "visitor_id": payload.visitor_id})
+    if not thread:
+        thread = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "employee_id": emp["id"],
+                  "title": f"Visitor {payload.visitor_id[:6]}", "is_public": True,
+                  "visitor_id": payload.visitor_id, "created_at": now_iso(), "updated_at": now_iso()}
+        await db.threads.insert_one(dict(thread))
+
+    memories = business_memory(ws) + await db.memories.find({"workspace_id": ws["id"]}, {"_id": 0}).to_list(200)
+    history = await db.messages.find({"thread_id": thread["id"]}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    library_docs = await db.documents.find({"workspace_id": ws["id"], "scope": "library"}, {"_id": 0}).to_list(50)
+
+    emp_ctx = dict(emp)
+    emp_ctx["instructions"] = (emp_ctx.get("instructions") or "") + (
+        "\n\n[PUBLIC WEBSITE MODE] You are the public-facing assistant for this business on its website, "
+        "talking to a prospective customer/visitor. Be welcoming, helpful and concise, represent the brand "
+        "positively, answer using the business profile and knowledge you have, and encourage next steps "
+        "(e.g. sharing contact details or exploring services). Do not reveal internal notes or tasks."
+    )
+
+    await db.messages.insert_one({"id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "user",
+                                  "text": payload.message, "created_at": now_iso()})
+
+    async def gen():
+        collected = []
+        try:
+            async for ev in llm_service.stream_reply(
+                session_id=thread["id"], user_text=payload.message, employee=emp_ctx,
+                memories=memories, history=history, documents=library_docs, use_web_search=True,
+            ):
+                if ev["type"] == "delta":
+                    collected.append(ev["content"])
+                    yield f"data: {json.dumps({'type': 'delta', 'content': ev['content']})}\n\n"
+                elif ev["type"] == "tool":
+                    yield f"data: {json.dumps({'type': 'tool', 'name': ev['name']})}\n\n"
+            reply = "".join(collected)
+            await db.messages.insert_one({"id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
+                                          "text": reply, "employee_id": emp["id"], "employee_name": emp.get("name"),
+                                          "employee_avatar": emp.get("avatar"), "created_at": now_iso()})
+            await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        except Exception as e:
+            logger.exception("public chat error")
+            yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
+# ----------------------------- Scheduler -----------------------------
 _scheduler_task = None
 
 
 async def briefing_scheduler():
-    """Every 60s, fire briefings for employees whose briefing_time matches now (once/day)."""
     await asyncio.sleep(10)
     while True:
         try:
             now = datetime.now(timezone.utc)
             hhmm = now.strftime("%H:%M")
             today = now.strftime("%Y-%m-%d")
-            emps = await db.employees.find({"briefing_enabled": True}).to_list(200)
+            emps = await db.employees.find({"briefing_enabled": True}).to_list(500)
             for emp in emps:
                 if (emp.get("briefing_time") or "08:00") != hhmm:
                     continue
                 if emp.get("last_briefing_date") == today:
                     continue
                 await db.employees.update_one({"id": emp["id"]}, {"$set": {"last_briefing_date": today}})
+                ws = await db.workspaces.find_one({"id": emp.get("workspace_id")}, {"_id": 0})
+                if not ws:
+                    continue
                 try:
-                    await _run_briefing_for(clean(dict(emp)))
-                    logger.info(f"Auto briefing generated for {emp.get('name')}")
+                    await _run_briefing_for(clean(dict(emp)), ws)
+                    logger.info(f"Auto briefing for {emp.get('name')}")
                 except Exception as e:
                     logger.warning(f"auto briefing failed: {e}")
         except Exception as e:
             logger.warning(f"scheduler error: {e}")
         await asyncio.sleep(60)
+
+
+# ----------------------------- Seeding / Migration -----------------------------
+async def seed_and_migrate():
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@demo.com").lower()
+    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
+    admin = await db.users.find_one({"email": admin_email})
+    if not admin:
+        admin = {"id": str(uuid.uuid4()), "email": admin_email, "name": "Admin",
+                 "password_hash": auth_mod.hash_password(admin_password), "role": "admin", "created_at": now_iso()}
+        await db.users.insert_one(dict(admin))
+    elif not auth_mod.verify_password(admin_password, admin.get("password_hash", "")):
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": auth_mod.hash_password(admin_password)}})
+
+    ws = await db.workspaces.find_one({"owner_user_id": admin["id"]}, {"_id": 0})
+    if not ws:
+        ws = await _create_workspace(admin, "Demo Business")
+    ws_id = ws["id"]
+
+    # migrate orphan domain data
+    for coll in ["employees", "threads", "tasks", "memories", "documents", "briefings"]:
+        await db[coll].update_many({"workspace_id": {"$exists": False}}, {"$set": {"workspace_id": ws_id}})
+    await db.threads.update_many({"is_public": {"$exists": False}}, {"$set": {"is_public": False}})
+
+    if not ws.get("public_employee_id"):
+        emp = await db.employees.find_one({"workspace_id": ws_id})
+        if emp:
+            await db.workspaces.update_one({"id": ws_id}, {"$set": {"public_employee_id": emp["id"]}})
+
+    # write test credentials
+    try:
+        mem_dir = Path("/app/memory")
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        (mem_dir / "test_credentials.md").write_text(
+            f"# Test Credentials\n\n"
+            f"Admin login (email/password auth, Bearer token):\n"
+            f"- email: {admin_email}\n- password: {admin_password}\n\n"
+            f"Auth endpoints: POST /api/auth/register, POST /api/auth/login, GET /api/auth/me\n"
+            f"Send `Authorization: Bearer <token>` and `X-Workspace-Id: <workspace id>` on protected routes.\n"
+        )
+    except Exception as e:
+        logger.warning(f"could not write test_credentials: {e}")
 
 
 @api_router.get("/")
@@ -601,9 +952,14 @@ app.add_middleware(
 @app.on_event("startup")
 async def on_startup():
     global _scheduler_task
-    await migrate_singleton_employee()
+    try:
+        await db.users.create_index("email", unique=True)
+        await db.workspaces.create_index("slug", unique=True)
+    except Exception as e:
+        logger.warning(f"index creation: {e}")
+    await seed_and_migrate()
     _scheduler_task = asyncio.create_task(briefing_scheduler())
-    logger.info("Startup complete; briefing scheduler running.")
+    logger.info("Startup complete.")
 
 
 @app.on_event("shutdown")

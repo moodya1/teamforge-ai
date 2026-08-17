@@ -1,14 +1,22 @@
 [
   {
-    "content": "Backend: handoff + per-message employee",
+    "content": "Backend: auth + multi-tenant scoping + migration",
     "status": "completed"
   },
   {
-    "content": "Backend: voice fields + briefing delivery",
+    "content": "Backend: public front door + leads",
     "status": "completed"
   },
   {
-    "content": "Frontend: handoff, task-from-chat, voice personas, briefing delivery UI",
+    "content": "Frontend: auth + routing + workspace switching",
+    "status": "completed"
+  },
+  {
+    "content": "Frontend: business profile + branding + reset demo",
+    "status": "completed"
+  },
+  {
+    "content": "Frontend: front door settings + widget + public chat page",
     "status": "completed"
   },
   {
