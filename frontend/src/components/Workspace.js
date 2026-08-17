@@ -169,6 +169,7 @@ export default function Workspace({ employees, setEmployees }) {
           <ChatArea
             thread={activeThread}
             employee={activeEmployee}
+            employees={employees}
             onThinkingChange={(v) => setPresence(v ? "thinking" : "online")}
             onThreadTitleMaybeChanged={() => loadThreads(activeEmployeeId)}
             onDocsOrTasksMaybeChanged={() => setRightRefreshKey((k) => k + 1)}

@@ -109,9 +109,9 @@ def main():
     else:
         print("   ⚠ Warning: 'Ava' employee not found (migration may not have run)")
     
-    # Test 2: Create new employee
+    # Test 2: Create new employee WITH VOICE FIELDS
     success, new_emp = tester.test(
-        "POST /api/employees",
+        "POST /api/employees (with voice fields)",
         "POST", "/employees", 200,
         data={
             "name": "Max",
@@ -122,7 +122,10 @@ def main():
             "instructions": "Focus on data-driven insights",
             "briefing_enabled": True,
             "briefing_time": "09:00",
-            "briefing_instructions": "Summarize key research findings"
+            "briefing_instructions": "Summarize key research findings",
+            "voice_name": "Google US English Male",
+            "voice_pitch": 0.9,
+            "voice_rate": 1.1
         }
     )
     
@@ -132,6 +135,11 @@ def main():
         tester.employee_ids.append(new_emp_id)
         print(f"   Created employee: {new_emp_id}")
         print(f"   Name: {new_emp.get('name')}, Role: {new_emp.get('role')}")
+        # Verify voice fields
+        if new_emp.get('voice_name') == "Google US English Male" and new_emp.get('voice_pitch') == 0.9 and new_emp.get('voice_rate') == 1.1:
+            print(f"   ✓ Voice fields persisted correctly")
+        else:
+            print(f"   ❌ Voice fields not persisted: {new_emp.get('voice_name')}, {new_emp.get('voice_pitch')}, {new_emp.get('voice_rate')}")
     
     # Test 3: Get specific employee
     if new_emp_id:
@@ -143,21 +151,28 @@ def main():
         if success and emp_detail:
             print(f"   Retrieved: {emp_detail.get('name')} - {emp_detail.get('role')}")
     
-    # Test 4: Update employee (including briefing settings)
+    # Test 4: Update employee (including briefing settings AND VOICE)
     if new_emp_id:
         success, updated_emp = tester.test(
-            "PATCH /api/employees/{id}",
+            "PATCH /api/employees/{id} (with voice update)",
             "PATCH", f"/employees/{new_emp_id}", 200,
             data={
                 "role": "Senior Research Analyst",
                 "briefing_enabled": False,
-                "briefing_time": "10:00"
+                "briefing_time": "10:00",
+                "voice_pitch": 1.2,
+                "voice_rate": 0.95
             }
         )
         
         if success and updated_emp:
             print(f"   Updated role: {updated_emp.get('role')}")
             print(f"   Briefing enabled: {updated_emp.get('briefing_enabled')}")
+            # Verify voice fields updated
+            if updated_emp.get('voice_pitch') == 1.2 and updated_emp.get('voice_rate') == 0.95:
+                print(f"   ✓ Voice fields updated correctly")
+            else:
+                print(f"   ❌ Voice fields not updated: pitch={updated_emp.get('voice_pitch')}, rate={updated_emp.get('voice_rate')}")
     
     # Test 5: Try to delete last employee (should fail with 400)
     if len(tester.employee_ids) == 1:
@@ -480,6 +495,175 @@ def main():
             "DELETE /api/briefings/{id}",
             "DELETE", f"/briefings/{briefing_id}", 200
         )
+    
+    # ========== EMPLOYEE HANDOFF TESTS ==========
+    print("\n" + "="*60)
+    print("🤝 EMPLOYEE HANDOFF (responder_employee_id)")
+    print("="*60)
+    
+    # Test 22: Create thread for employee 1, have employee 2 respond
+    if len(tester.employee_ids) >= 2:
+        emp1_id = tester.employee_ids[0]
+        emp2_id = tester.employee_ids[1]
+        
+        # Create a thread owned by employee 1
+        success, handoff_thread = tester.test(
+            "POST /api/threads (for handoff test)",
+            "POST", "/threads", 200,
+            data={"employee_id": emp1_id, "title": "Handoff Test Thread"}
+        )
+        
+        if success and handoff_thread:
+            handoff_thread_id = handoff_thread.get('id')
+            print(f"   Created thread for employee 1: {handoff_thread_id}")
+            
+            # Test 23: Chat with responder_employee_id = employee 2
+            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (with responder_employee_id)")
+            tester.tests_run += 1
+            
+            try:
+                url = f"{BASE_URL}/chat"
+                response = requests.post(
+                    url,
+                    json={
+                        "thread_id": handoff_thread_id,
+                        "message": "Hello, who is responding to this?",
+                        "web_search": False,
+                        "responder_employee_id": emp2_id
+                    },
+                    headers={'Content-Type': 'application/json'},
+                    stream=True,
+                    timeout=30
+                )
+                
+                if response.status_code == 200:
+                    done_data = None
+                    for line in response.iter_lines():
+                        if line:
+                            line_str = line.decode('utf-8')
+                            if line_str.startswith('data: '):
+                                try:
+                                    data = json.loads(line_str[6:])
+                                    if data.get('type') == 'done':
+                                        done_data = data
+                                        break
+                                except json.JSONDecodeError:
+                                    pass
+                    
+                    # Verify done event has employee 2's identity
+                    if done_data and done_data.get('employee_id') == emp2_id:
+                        print("✅ PASS - Handoff working")
+                        print(f"   Responder employee_id: {done_data.get('employee_id')}")
+                        print(f"   Responder name: {done_data.get('employee_name')}")
+                        tester.tests_passed += 1
+                        tester.results.append({"test": "Employee handoff (SSE done)", "status": "PASS", "code": 200})
+                        
+                        # Test 24: Verify message persisted with responder identity
+                        success, messages = tester.test(
+                            "GET /api/threads/{id}/messages (verify handoff persisted)",
+                            "GET", f"/threads/{handoff_thread_id}/messages", 200
+                        )
+                        
+                        if success and messages:
+                            assistant_msg = next((m for m in messages if m.get('role') == 'assistant'), None)
+                            if assistant_msg and assistant_msg.get('employee_id') == emp2_id:
+                                print(f"   ✓ Message persisted with responder employee_id: {assistant_msg.get('employee_id')}")
+                                print(f"   ✓ Message has responder name: {assistant_msg.get('employee_name')}")
+                            else:
+                                print(f"   ❌ Message not persisted with correct responder identity")
+                    else:
+                        print(f"❌ FAIL - Done event doesn't have correct employee_id")
+                        print(f"   Expected: {emp2_id}, Got: {done_data.get('employee_id') if done_data else 'None'}")
+                        tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "code": 200})
+                else:
+                    print(f"❌ FAIL - Status: {response.status_code}")
+                    tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "code": response.status_code})
+                    
+            except Exception as e:
+                print(f"❌ FAIL - Exception: {str(e)}")
+                tester.results.append({"test": "Employee handoff (SSE done)", "status": "FAIL", "error": str(e)})
+            
+            # Cleanup handoff thread
+            requests.delete(f"{BASE_URL}/threads/{handoff_thread_id}")
+    
+    # ========== BRIEFING DELIVERY TESTS ==========
+    print("\n" + "="*60)
+    print("📬 BRIEFING DELIVERY (briefing_post_enabled)")
+    print("="*60)
+    
+    # Test 25: Enable briefing posting for employee
+    if len(tester.employee_ids) > 0:
+        emp_id = tester.employee_ids[0]
+        
+        # First, enable briefing posting
+        success, updated = tester.test(
+            "PATCH /api/employees/{id} (enable briefing posting)",
+            "PATCH", f"/employees/{emp_id}", 200,
+            data={
+                "briefing_post_enabled": True
+            }
+        )
+        
+        if success and updated:
+            print(f"   ✓ Briefing posting enabled for employee")
+            
+            # Test 26: Run briefing with posting enabled
+            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/employees/{emp_id}/briefings/run (with posting)")
+            tester.tests_run += 1
+            
+            try:
+                url = f"{BASE_URL}/employees/{emp_id}/briefings/run"
+                response = requests.post(url, headers={'Content-Type': 'application/json'}, timeout=30)
+                
+                if response.status_code == 200:
+                    briefing = response.json()
+                    posted_thread_id = briefing.get('posted_thread_id')
+                    
+                    if posted_thread_id:
+                        print("✅ PASS - Briefing posted to thread")
+                        print(f"   Posted to thread: {posted_thread_id}")
+                        tester.tests_passed += 1
+                        tester.results.append({"test": "Briefing delivery", "status": "PASS", "code": 200})
+                        
+                        # Test 27: Verify thread exists and has briefing message
+                        success, thread = tester.test(
+                            "GET /api/threads (verify briefing thread exists)",
+                            "GET", "/threads", 200,
+                            params={"employee_id": emp_id}
+                        )
+                        
+                        if success and thread:
+                            briefing_thread = next((t for t in thread if t.get('id') == posted_thread_id), None)
+                            if briefing_thread:
+                                print(f"   ✓ Briefing thread exists: {briefing_thread.get('title')}")
+                                
+                                # Check if it's the auto-created "☀️ Daily Briefings" thread
+                                if "☀️ Daily Briefings" in briefing_thread.get('title', ''):
+                                    print(f"   ✓ Auto-created '☀️ Daily Briefings' thread")
+                                
+                                # Test 28: Verify message in thread
+                                success, messages = tester.test(
+                                    "GET /api/threads/{id}/messages (verify briefing message)",
+                                    "GET", f"/threads/{posted_thread_id}/messages", 200
+                                )
+                                
+                                if success and messages:
+                                    briefing_msg = next((m for m in messages if 'Daily Briefing' in m.get('text', '')), None)
+                                    if briefing_msg:
+                                        print(f"   ✓ Briefing message found in thread")
+                                        print(f"   ✓ Message employee_id: {briefing_msg.get('employee_id')}")
+                                    else:
+                                        print(f"   ❌ Briefing message not found in thread")
+                    else:
+                        print(f"❌ FAIL - Briefing response missing posted_thread_id")
+                        tester.results.append({"test": "Briefing delivery", "status": "FAIL", "code": 200})
+                else:
+                    print(f"❌ FAIL - Status: {response.status_code}")
+                    tester.results.append({"test": "Briefing delivery", "status": "FAIL", "code": response.status_code})
+                    
+            except Exception as e:
+                print(f"❌ FAIL - Exception: {str(e)}")
+                tester.results.append({"test": "Briefing delivery", "status": "FAIL", "error": str(e)})
     
     # ========== CHAT STREAMING WITH EMPLOYEE PERSONA ==========
     print("\n" + "="*60)

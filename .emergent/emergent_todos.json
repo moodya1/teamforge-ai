@@ -1,18 +1,14 @@
 [
   {
-    "content": "Phase 3: Team of Employees",
+    "content": "Backend: handoff + per-message employee",
     "status": "completed"
   },
   {
-    "content": "Phase 4: Shared Doc Library",
+    "content": "Backend: voice fields + briefing delivery",
     "status": "completed"
   },
   {
-    "content": "Phase 5: Scheduled Briefings",
-    "status": "completed"
-  },
-  {
-    "content": "Phase 6: Voice Chat",
+    "content": "Frontend: handoff, task-from-chat, voice personas, briefing delivery UI",
     "status": "completed"
   },
   {

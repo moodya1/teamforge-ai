@@ -9,8 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Collapsible, CollapsibleContent, CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { listBriefings, runBriefing, deleteBriefing, markBriefingRead, updateEmployee } from "@/lib/api";
-import { Sun, Play, Trash2, Loader2, Settings2, ChevronDown, Clock } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { listBriefings, runBriefing, deleteBriefing, markBriefingRead, updateEmployee, listThreads } from "@/lib/api";
+import { Sun, Play, Trash2, Loader2, Settings2, ChevronDown, Clock, MessageSquare } from "lucide-react";
 import { toast } from "sonner";
 
 function fmtDate(iso) {
@@ -26,6 +27,9 @@ export default function BriefingsPanel({ employee }) {
   const [enabled, setEnabled] = useState(!!employee.briefing_enabled);
   const [time, setTime] = useState(employee.briefing_time || "08:00");
   const [instructions, setInstructions] = useState(employee.briefing_instructions || "");
+  const [postEnabled, setPostEnabled] = useState(!!employee.briefing_post_enabled);
+  const [postThreadId, setPostThreadId] = useState(employee.briefing_thread_id || "__auto__");
+  const [threads, setThreads] = useState([]);
   const [savingCfg, setSavingCfg] = useState(false);
 
   const load = useCallback(async () => {
@@ -39,14 +43,22 @@ export default function BriefingsPanel({ employee }) {
     setEnabled(!!employee.briefing_enabled);
     setTime(employee.briefing_time || "08:00");
     setInstructions(employee.briefing_instructions || "");
+    setPostEnabled(!!employee.briefing_post_enabled);
+    setPostThreadId(employee.briefing_thread_id || "__auto__");
   }, [employee]);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      listThreads(employee.id).then(setThreads).catch(() => {});
+    }
+  }, [settingsOpen, employee.id]);
 
   const runNow = async () => {
     setRunning(true);
     try {
       const b = await runBriefing(employee.id);
       setBriefings((p) => [b, ...p]);
-      toast.success(`${employee.name} prepared a briefing.`);
+      toast.success(b.posted_thread_id ? `${employee.name} posted a briefing to a conversation.` : `${employee.name} prepared a briefing.`);
     } catch { toast.error("Could not generate briefing"); }
     finally { setRunning(false); }
   };
@@ -59,11 +71,16 @@ export default function BriefingsPanel({ employee }) {
   const saveCfg = async () => {
     setSavingCfg(true);
     try {
-      await updateEmployee(employee.id, { briefing_enabled: enabled, briefing_time: time, briefing_instructions: instructions });
-      employee.briefing_enabled = enabled; employee.briefing_time = time; employee.briefing_instructions = instructions;
-      toast.success("Briefing schedule saved");
+      const payload = {
+        briefing_enabled: enabled, briefing_time: time, briefing_instructions: instructions,
+        briefing_post_enabled: postEnabled,
+      };
+      if (postThreadId && postThreadId !== "__auto__") payload.briefing_thread_id = postThreadId;
+      await updateEmployee(employee.id, payload);
+      Object.assign(employee, payload);
+      toast.success("Briefing settings saved");
       setSettingsOpen(false);
-    } catch { toast.error("Could not save schedule"); }
+    } catch { toast.error("Could not save settings"); }
     finally { setSavingCfg(false); }
   };
 
@@ -93,8 +110,30 @@ export default function BriefingsPanel({ employee }) {
             <span className="text-xs text-muted-foreground">server time</span>
           </div>
           <Textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="What should the briefing focus on? (e.g. summarize open tasks and top news in specialty coffee)" className="min-h-[64px] text-sm" />
+
+          <div className="pt-1 border-t border-border">
+            <div className="flex items-center justify-between mt-2">
+              <div className="text-sm font-medium flex items-center gap-1.5"><MessageSquare className="h-4 w-4" /> Post to a conversation</div>
+              <Switch checked={postEnabled} onCheckedChange={setPostEnabled} data-testid="briefing-post-switch" />
+            </div>
+            {postEnabled && (
+              <div className="mt-2">
+                <Select value={postThreadId} onValueChange={setPostThreadId}>
+                  <SelectTrigger data-testid="briefing-thread-select"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__auto__">Auto — “☀️ Daily Briefings” thread</SelectItem>
+                    {threads.map((t) => (
+                      <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground mt-1">Each briefing is also dropped into this conversation.</p>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end">
-            <Button size="sm" onClick={saveCfg} disabled={savingCfg} data-testid="briefing-save-schedule-button">{savingCfg && <Loader2 className="h-4 w-4 animate-spin mr-2" />}Save schedule</Button>
+            <Button size="sm" onClick={saveCfg} disabled={savingCfg} data-testid="briefing-save-schedule-button">{savingCfg && <Loader2 className="h-4 w-4 animate-spin mr-2" />}Save settings</Button>
           </div>
         </div>
       )}

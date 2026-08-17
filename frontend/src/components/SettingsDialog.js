@@ -10,6 +10,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import VoicePicker from "@/components/VoicePicker";
 import { updateEmployee } from "@/lib/api";
 import { TONES, EXPERTISE_OPTIONS, AVATAR_PRESETS, initials } from "@/lib/constants";
 import { Check, Loader2 } from "lucide-react";
@@ -23,6 +24,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
   const [company, setCompany] = useState("");
   const [instructions, setInstructions] = useState("");
   const [avatar, setAvatar] = useState(AVATAR_PRESETS[0]);
+  const [voice, setVoice] = useState({ voiceName: "", pitch: 1.0, rate: 1.0 });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -34,6 +36,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
       setCompany(employee.company || "");
       setInstructions(employee.instructions || "");
       setAvatar(employee.avatar || AVATAR_PRESETS[0]);
+      setVoice({ voiceName: employee.voice_name || "", pitch: employee.voice_pitch ?? 1.0, rate: employee.voice_rate ?? 1.0 });
     }
   }, [employee, open]);
 
@@ -50,6 +53,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
       const emp = await updateEmployee(employee.id, {
         name: name.trim(), role: role.trim(), tone, expertise,
         company: company.trim(), instructions: instructions.trim(), avatar,
+        voice_name: voice.voiceName, voice_pitch: voice.pitch, voice_rate: voice.rate,
       });
       onSaved(emp);
       toast.success("Saved");
@@ -126,6 +130,12 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
                 );
               })}
             </div>
+          </div>
+
+          <div>
+            <label className="text-sm font-medium">Speaking voice</label>
+            <p className="text-xs text-muted-foreground mt-0.5 mb-2">How {name || "this employee"} sounds when replies are read aloud.</p>
+            <VoicePicker name={name} voiceName={voice.voiceName} pitch={voice.pitch} rate={voice.rate} onChange={setVoice} />
           </div>
 
           <div>

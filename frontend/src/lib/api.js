@@ -58,12 +58,12 @@ export const markBriefingRead = (id) => http.patch(`/briefings/${id}/read`).then
 export const deleteBriefing = (id) => http.delete(`/briefings/${id}`).then((r) => r.data);
 
 // Chat streaming (SSE via fetch)
-export async function streamChat({ threadId, message, webSearch, onDelta, onTool, onDone, onError, signal }) {
+export async function streamChat({ threadId, message, webSearch, responderEmployeeId, onDelta, onTool, onDone, onError, signal }) {
   try {
     const res = await fetch(`${API}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ thread_id: threadId, message, web_search: webSearch }),
+      body: JSON.stringify({ thread_id: threadId, message, web_search: webSearch, responder_employee_id: responderEmployeeId || null }),
       signal,
     });
     if (!res.ok || !res.body) {

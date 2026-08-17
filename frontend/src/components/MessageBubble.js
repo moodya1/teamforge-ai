@@ -3,20 +3,12 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { initials } from "@/lib/constants";
-import { Globe, Copy, Check, Volume2 } from "lucide-react";
+import { Globe, Copy, Check, Volume2, ListPlus } from "lucide-react";
 
-function speakText(text) {
-  if (!("speechSynthesis" in window) || !text) return;
-  window.speechSynthesis.cancel();
-  const clean = text.replace(/[#*`_>~]/g, "").replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/\n{2,}/g, ". ");
-  const u = new SpeechSynthesisUtterance(clean);
-  u.rate = 1.02;
-  window.speechSynthesis.speak(u);
-}
-
-export default function MessageBubble({ message, employee }) {
+export default function MessageBubble({ message, ownerEmployee, onSpeak, onCreateTask }) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
+  const [tasked, setTasked] = useState(false);
 
   const copy = () => {
     navigator.clipboard.writeText(message.text || "");
@@ -24,29 +16,43 @@ export default function MessageBubble({ message, employee }) {
     setTimeout(() => setCopied(false), 1500);
   };
 
+  const createTask = () => {
+    onCreateTask?.(message);
+    setTasked(true);
+    setTimeout(() => setTasked(false), 1500);
+  };
+
   if (isUser) {
     return (
-      <div className="flex justify-end">
+      <div className="flex justify-end group">
         <div className="max-w-[85%]">
           <div className="rounded-2xl rounded-tr-md bg-primary text-primary-foreground px-4 py-3">
             <div className="chat-md text-sm leading-6 whitespace-pre-wrap">{message.text}</div>
+          </div>
+          <div className="mt-1 flex items-center justify-end">
+            <button onClick={createTask} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground" data-testid="message-create-task-button">
+              {tasked ? <Check className="h-3 w-3" /> : <ListPlus className="h-3 w-3" />}
+              {tasked ? "Added" : "Task"}
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
+  const name = message.employee_name || ownerEmployee?.name;
+  const avatar = message.employee_avatar || ownerEmployee?.avatar;
   const usedWeb = (message.tools_used || []).length > 0;
 
   return (
     <div className="flex gap-3 group">
       <Avatar className="h-8 w-8 mt-0.5 shrink-0">
-        <AvatarImage src={employee.avatar} alt={employee.name} />
-        <AvatarFallback>{initials(employee.name)}</AvatarFallback>
+        <AvatarImage src={avatar} alt={name} />
+        <AvatarFallback>{initials(name)}</AvatarFallback>
       </Avatar>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 mb-1">
-          <span className="text-xs text-muted-foreground">{employee.name}</span>
+          <span className="text-xs text-muted-foreground">{name}</span>
           {usedWeb && (
             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground rounded-full bg-muted px-1.5 py-0.5">
               <Globe className="h-3 w-3" /> web search
@@ -58,16 +64,20 @@ export default function MessageBubble({ message, employee }) {
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text || ""}</ReactMarkdown>
           </div>
         </div>
-        <div className="mt-1 flex items-center gap-2">
+        <div className="mt-1 flex items-center gap-3">
           <button onClick={copy} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground">
             {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
             {copied ? "Copied" : "Copy"}
           </button>
           {"speechSynthesis" in window && (
-            <button onClick={() => speakText(message.text)} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground" data-testid="message-speak-button">
+            <button onClick={() => onSpeak?.(message)} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground" data-testid="message-speak-button">
               <Volume2 className="h-3 w-3" /> Speak
             </button>
           )}
+          <button onClick={createTask} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground" data-testid="message-create-task-button">
+            {tasked ? <Check className="h-3 w-3" /> : <ListPlus className="h-3 w-3" />}
+            {tasked ? "Added" : "Task"}
+          </button>
         </div>
       </div>
     </div>

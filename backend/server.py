@@ -54,6 +54,11 @@ class EmployeeIn(BaseModel):
     briefing_enabled: bool = False
     briefing_time: Optional[str] = "08:00"  # HH:MM server time
     briefing_instructions: Optional[str] = ""
+    briefing_post_enabled: bool = False
+    briefing_thread_id: Optional[str] = None
+    voice_name: Optional[str] = ""
+    voice_pitch: float = 1.0
+    voice_rate: float = 1.0
 
 
 class EmployeeUpdate(BaseModel):
@@ -67,6 +72,11 @@ class EmployeeUpdate(BaseModel):
     briefing_enabled: Optional[bool] = None
     briefing_time: Optional[str] = None
     briefing_instructions: Optional[str] = None
+    briefing_post_enabled: Optional[bool] = None
+    briefing_thread_id: Optional[str] = None
+    voice_name: Optional[str] = None
+    voice_pitch: Optional[float] = None
+    voice_rate: Optional[float] = None
 
 
 class ThreadIn(BaseModel):
@@ -82,6 +92,7 @@ class ChatIn(BaseModel):
     thread_id: str
     message: str
     web_search: bool = True
+    responder_employee_id: Optional[str] = None
 
 
 class MemoryIn(BaseModel):
@@ -242,6 +253,13 @@ async def chat(payload: ChatIn):
         raise HTTPException(400, "Employee for this thread not found")
     employee = clean(dict(employee))
 
+    # Handoff: allow a different teammate to answer in this thread
+    responder = employee
+    if payload.responder_employee_id and payload.responder_employee_id != employee.get("id"):
+        r = await db.employees.find_one({"id": payload.responder_employee_id})
+        if r:
+            responder = clean(dict(r))
+
     memories = await db.memories.find({}, {"_id": 0}).to_list(200)
     history = await db.messages.find({"thread_id": payload.thread_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     thread_docs = await db.documents.find({"thread_id": payload.thread_id}, {"_id": 0}).to_list(50)
@@ -268,10 +286,19 @@ async def chat(payload: ChatIn):
         collected = []
         tools_used = []
         try:
+            responder_ctx = dict(responder)
+            if responder.get("id") != employee.get("id"):
+                note = (
+                    f"\n\n[TEAM HANDOFF] You ({responder.get('name')}, {responder.get('role')}) "
+                    f"have been brought into a conversation that {employee.get('name')} "
+                    f"({employee.get('role')}) has been handling. Review the history above and "
+                    "contribute your expertise directly. Briefly acknowledge you're stepping in."
+                )
+                responder_ctx["instructions"] = (responder_ctx.get("instructions") or "") + note
             async for ev in llm_service.stream_reply(
                 session_id=payload.thread_id,
                 user_text=payload.message,
-                employee=employee,
+                employee=responder_ctx,
                 memories=memories,
                 history=history,
                 documents=documents,
@@ -290,11 +317,14 @@ async def chat(payload: ChatIn):
                 "role": "assistant",
                 "text": reply,
                 "tools_used": tools_used,
+                "employee_id": responder.get("id"),
+                "employee_name": responder.get("name"),
+                "employee_avatar": responder.get("avatar"),
                 "created_at": now_iso(),
             }
             await db.messages.insert_one(dict(assistant_msg))
             await db.threads.update_one({"id": payload.thread_id}, {"$set": {"updated_at": now_iso()}})
-            yield f"data: {json.dumps({'type': 'done', 'message_id': assistant_msg['id'], 'tools_used': tools_used})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'message_id': assistant_msg['id'], 'tools_used': tools_used, 'employee_id': responder.get('id'), 'employee_name': responder.get('name'), 'employee_avatar': responder.get('avatar')})}\n\n"
         except Exception as e:
             logger.exception("chat stream error")
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
@@ -466,6 +496,35 @@ async def _run_briefing_for(employee: dict) -> dict:
         "created_at": now_iso(),
     }
     await db.briefings.insert_one(dict(doc))
+
+    # Optionally deliver into a conversation thread
+    if employee.get("briefing_post_enabled"):
+        thread_id = employee.get("briefing_thread_id")
+        thread = await db.threads.find_one({"id": thread_id}) if thread_id else None
+        if not thread:
+            thread = {
+                "id": str(uuid.uuid4()),
+                "employee_id": employee["id"],
+                "title": "\u2600\ufe0f Daily Briefings",
+                "created_at": now_iso(),
+                "updated_at": now_iso(),
+            }
+            await db.threads.insert_one(dict(thread))
+            await db.employees.update_one({"id": employee["id"]}, {"$set": {"briefing_thread_id": thread["id"]}})
+        await db.messages.insert_one({
+            "id": str(uuid.uuid4()),
+            "thread_id": thread["id"],
+            "role": "assistant",
+            "text": f"**Daily Briefing** \u2014 {datetime.now(timezone.utc).strftime('%b %d, %Y')}\n\n{content}",
+            "tools_used": [],
+            "employee_id": employee["id"],
+            "employee_name": employee.get("name"),
+            "employee_avatar": employee.get("avatar"),
+            "created_at": now_iso(),
+        })
+        await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
+        doc["posted_thread_id"] = thread["id"]
+
     return clean(doc)
 
 
