@@ -1,0 +1,179 @@
+"""LLM service for the Digital Employee — builds context and streams replies."""
+import os
+from typing import List, Dict, Optional
+
+from emergentintegrations.llm.chat import (
+    LlmChat,
+    UserMessage,
+    TextDelta,
+    ToolCallStart,
+    StreamDone,
+)
+
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
+
+DEFAULT_PROVIDER = "anthropic"
+DEFAULT_MODEL = "claude-sonnet-4-6"
+
+# how much history / doc context to include (keep bounded)
+MAX_HISTORY_MESSAGES = 20
+MAX_DOC_CHARS = 12000
+
+
+def build_system_message(
+    employee: Dict,
+    memories: List[Dict],
+    history: List[Dict],
+    documents: List[Dict],
+) -> str:
+    name = employee.get("name", "Ava")
+    role = employee.get("role", "Assistant")
+    tone = employee.get("tone", "friendly and professional")
+    expertise = ", ".join(employee.get("expertise", []) or []) or "general business support"
+    company = employee.get("company", "")
+    custom = employee.get("instructions", "")
+
+    parts = [
+        f"You are '{name}', a digital employee working as a {role}.",
+        f"Your communication style is {tone}.",
+        f"Your areas of expertise: {expertise}.",
+    ]
+    if company:
+        parts.append(f"You work for: {company}.")
+    parts.append(
+        "You are a proactive, reliable colleague. Be concise and helpful, use markdown "
+        "for structure (lists, bold, headings when useful). When you use web search, "
+        "briefly cite what you found. If asked to do a task, break it into clear steps."
+    )
+    if custom:
+        parts.append(f"Additional instructions from your manager:\n{custom}")
+
+    if memories:
+        mem_lines = "\n".join(f"- {m.get('content','')}" for m in memories if m.get("content"))
+        if mem_lines:
+            parts.append(
+                "\n[LONG-TERM MEMORY — facts you know about your manager/business, "
+                "always keep these in mind]\n" + mem_lines
+            )
+
+    if documents:
+        doc_block = []
+        budget = MAX_DOC_CHARS
+        for d in documents:
+            text = (d.get("text") or "")[:budget]
+            if not text:
+                continue
+            doc_block.append(f"### Document: {d.get('name','file')}\n{text}")
+            budget -= len(text)
+            if budget <= 0:
+                break
+        if doc_block:
+            parts.append(
+                "\n[ATTACHED DOCUMENTS — reference these to answer questions]\n"
+                + "\n\n".join(doc_block)
+            )
+
+    if history:
+        recent = history[-MAX_HISTORY_MESSAGES:]
+        convo = "\n".join(
+            f"{'Manager' if m.get('role')=='user' else name}: {m.get('text','')}"
+            for m in recent
+        )
+        parts.append(
+            "\n[RECENT CONVERSATION HISTORY — continue naturally from here]\n" + convo
+        )
+
+    return "\n\n".join(parts)
+
+
+def build_chat(session_id: str, system_message: str, use_web_search: bool = True):
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=session_id,
+        system_message=system_message,
+    ).with_model(DEFAULT_PROVIDER, DEFAULT_MODEL)
+    if use_web_search:
+        chat = chat.with_tools([
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 4}
+        ])
+    return chat
+
+
+async def stream_reply(
+    session_id: str,
+    user_text: str,
+    employee: Dict,
+    memories: List[Dict],
+    history: List[Dict],
+    documents: List[Dict],
+    use_web_search: bool = True,
+):
+    """Async generator yielding dict events: {'type': 'delta'|'tool'|'done', ...}."""
+    system_message = build_system_message(employee, memories, history, documents)
+    chat = build_chat(session_id, system_message, use_web_search=use_web_search)
+
+    async for ev in chat.stream_message(UserMessage(text=user_text)):
+        if isinstance(ev, TextDelta):
+            yield {"type": "delta", "content": ev.content}
+        elif isinstance(ev, ToolCallStart):
+            yield {"type": "tool", "name": ev.name}
+        elif isinstance(ev, StreamDone):
+            break
+
+
+async def generate_memory_from_thread(history: List[Dict], employee: Dict) -> List[str]:
+    """Extract durable facts about the manager/business from a conversation."""
+    convo = "\n".join(
+        f"{'Manager' if m.get('role')=='user' else 'Assistant'}: {m.get('text','')}"
+        for m in history[-40:]
+    )
+    system = (
+        "You extract durable, useful facts about a user/business from a conversation "
+        "so an assistant can remember them long-term. Return ONLY a short bullet list "
+        "(max 8 bullets) of concrete facts, preferences, names, goals. No preamble. "
+        "If nothing memorable, return 'NONE'."
+    )
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id="mem-extract",
+        system_message=system,
+    ).with_model(DEFAULT_PROVIDER, DEFAULT_MODEL)
+
+    collected = []
+    async for ev in chat.stream_message(UserMessage(text=f"Conversation:\n{convo}")):
+        if isinstance(ev, TextDelta):
+            collected.append(ev.content)
+        elif isinstance(ev, StreamDone):
+            break
+    text = "".join(collected).strip()
+    if not text or text.upper().startswith("NONE"):
+        return []
+    facts = []
+    for line in text.splitlines():
+        line = line.strip().lstrip("-*•").strip()
+        if line and len(line) > 3:
+            facts.append(line)
+    return facts[:8]
+
+
+async def suggest_thread_title(first_message: str) -> str:
+    system = (
+        "You create very short chat thread titles (3-5 words, no quotes, Title Case). "
+        "Return only the title."
+    )
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id="title-gen",
+        system_message=system,
+    ).with_model(DEFAULT_PROVIDER, "claude-haiku-4-5-20251001")
+    collected = []
+    try:
+        async for ev in chat.stream_message(UserMessage(text=first_message[:500])):
+            if isinstance(ev, TextDelta):
+                collected.append(ev.content)
+            elif isinstance(ev, StreamDone):
+                break
+    except Exception:
+        return "New Conversation"
+    title = "".join(collected).strip().strip('"').strip()
+    return title[:60] or "New Conversation"
