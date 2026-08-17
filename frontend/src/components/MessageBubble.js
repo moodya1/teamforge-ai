@@ -3,7 +3,16 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { initials } from "@/lib/constants";
-import { Globe, Copy, Check } from "lucide-react";
+import { Globe, Copy, Check, Volume2 } from "lucide-react";
+
+function speakText(text) {
+  if (!("speechSynthesis" in window) || !text) return;
+  window.speechSynthesis.cancel();
+  const clean = text.replace(/[#*`_>~]/g, "").replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/\n{2,}/g, ". ");
+  const u = new SpeechSynthesisUtterance(clean);
+  u.rate = 1.02;
+  window.speechSynthesis.speak(u);
+}
 
 export default function MessageBubble({ message, employee }) {
   const isUser = message.role === "user";
@@ -49,10 +58,17 @@ export default function MessageBubble({ message, employee }) {
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.text || ""}</ReactMarkdown>
           </div>
         </div>
-        <button onClick={copy} className="mt-1 inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground">
-          {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <div className="mt-1 flex items-center gap-2">
+          <button onClick={copy} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground">
+            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+          {"speechSynthesis" in window && (
+            <button onClick={() => speakText(message.text)} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity hover:text-foreground" data-testid="message-speak-button">
+              <Volume2 className="h-3 w-3" /> Speak
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -10,10 +10,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import MessageBubble from "@/components/MessageBubble";
 import { getMessages, streamChat, uploadDocument } from "@/lib/api";
 import { initials } from "@/lib/constants";
+import { useSpeech } from "@/hooks/useSpeech";
 import { toast } from "sonner";
 import {
   Send, Square, Paperclip, Globe, ArrowDown, Loader2, Sparkles,
-  AlertCircle, FileText, Wrench,
+  AlertCircle, FileText, Wrench, Mic, Volume2, VolumeX,
 } from "lucide-react";
 
 export default function ChatArea({ thread, employee, onThinkingChange, onThreadTitleMaybeChanged, onDocsOrTasksMaybeChanged }) {
@@ -27,6 +28,9 @@ export default function ChatArea({ thread, employee, onThinkingChange, onThreadT
   const [error, setError] = useState(null);
   const [showJump, setShowJump] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+
+  const { supported, listening, speaking, startListening, stopListening, speak, stopSpeaking } = useSpeech();
 
   const scrollRef = useRef(null);
   const viewportRef = useRef(null);
@@ -83,6 +87,8 @@ export default function ChatArea({ thread, employee, onThinkingChange, onThreadT
   const send = async () => {
     const text = input.trim();
     if (!text || streaming || !thread) return;
+    stopSpeaking();
+    if (listening) stopListening();
     setError(null);
     setInput("");
     const isFirst = messages.length === 0;
@@ -114,6 +120,7 @@ export default function ChatArea({ thread, employee, onThinkingChange, onThreadT
             ...prev,
             { id: evt?.message_id || `a-${Date.now()}`, role: "assistant", text: acc, tools_used: evt?.tools_used || [] },
           ]);
+          if (autoSpeak && !evt?.aborted) speak(acc);
         }
         setStreamText("");
         if (isFirst) onThreadTitleMaybeChanged?.();
@@ -131,6 +138,17 @@ export default function ChatArea({ thread, employee, onThinkingChange, onThreadT
 
   const stop = () => {
     abortRef.current?.abort();
+  };
+
+  const toggleMic = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    stopSpeaking();
+    startListening((transcript, isFinal) => {
+      setInput(transcript);
+    });
   };
 
   const onKeyDown = (e) => {
@@ -294,6 +312,29 @@ export default function ChatArea({ thread, employee, onThinkingChange, onThreadT
                 <span className="hidden sm:inline">Web</span>
                 <Switch checked={webSearch} onCheckedChange={setWebSearch} data-testid="web-search-toggle" className="scale-90" />
               </label>
+              {supported.stt && (
+                <Button
+                  type="button" variant={listening ? "default" : "ghost"} size="sm"
+                  className={`gap-1.5 h-8 ${listening ? "" : "text-muted-foreground"}`}
+                  data-testid="mic-button" onClick={toggleMic} disabled={streaming}
+                  aria-label="Dictate with voice"
+                >
+                  <Mic className={`h-4 w-4 ${listening ? "animate-pulse" : ""}`} />
+                  <span className="hidden sm:inline">{listening ? "Listening…" : "Speak"}</span>
+                </Button>
+              )}
+              {supported.tts && (
+                <Button
+                  type="button" variant="ghost" size="sm"
+                  className={`gap-1.5 h-8 ${autoSpeak ? "text-[color:var(--teal)]" : "text-muted-foreground"}`}
+                  data-testid="speak-toggle-button"
+                  onClick={() => { if (speaking) stopSpeaking(); setAutoSpeak((v) => !v); }}
+                  aria-label="Toggle spoken replies"
+                >
+                  {autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  <span className="hidden sm:inline">{speaking ? "Speaking…" : "Voice"}</span>
+                </Button>
+              )}
               <div className="ml-auto">
                 {streaming ? (
                   <Button type="button" variant="secondary" size="sm" className="gap-1.5 h-9" data-testid="chat-stop-button" onClick={stop}>

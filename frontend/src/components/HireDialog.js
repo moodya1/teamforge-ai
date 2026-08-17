@@ -1,0 +1,107 @@
+import { useState } from "react";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import { createEmployee } from "@/lib/api";
+import { TONES, EXPERTISE_OPTIONS, ROLE_PRESETS, AVATAR_PRESETS, initials } from "@/lib/constants";
+import { Check, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+
+export default function HireDialog({ open, onOpenChange, onHired }) {
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [tone, setTone] = useState(TONES[0]);
+  const [expertise, setExpertise] = useState([]);
+  const [company, setCompany] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [avatar, setAvatar] = useState(AVATAR_PRESETS[1]);
+  const [saving, setSaving] = useState(false);
+
+  const toggle = (item) => setExpertise((p) => (p.includes(item) ? p.filter((x) => x !== item) : [...p, item]));
+
+  const reset = () => { setName(""); setRole(""); setTone(TONES[0]); setExpertise([]); setCompany(""); setInstructions(""); setAvatar(AVATAR_PRESETS[1]); };
+
+  const save = async () => {
+    if (!name.trim() || !role.trim()) { toast.error("Name and role are required."); return; }
+    setSaving(true);
+    try {
+      const emp = await createEmployee({ name: name.trim(), role: role.trim(), tone, expertise, company: company.trim(), instructions: instructions.trim(), avatar });
+      reset();
+      onHired(emp);
+    } catch { toast.error("Could not hire employee."); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto" data-testid="hire-dialog">
+        <DialogHeader>
+          <DialogTitle>Hire a new employee</DialogTitle>
+          <DialogDescription>Add another AI colleague with their own role and personality.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-5">
+          <div>
+            <label className="text-sm font-medium">Avatar</label>
+            <div className="mt-2 flex items-center gap-3">
+              {AVATAR_PRESETS.map((url) => (
+                <button type="button" key={url} onClick={() => setAvatar(url)}
+                  className={`relative rounded-full ring-offset-2 ring-offset-card transition ${avatar === url ? "ring-2 ring-ring" : "opacity-80 hover:opacity-100"}`}>
+                  <Avatar className="h-11 w-11"><AvatarImage src={url} /><AvatarFallback>{initials(name)}</AvatarFallback></Avatar>
+                  {avatar === url && <span className="absolute -bottom-1 -right-1 bg-primary text-primary-foreground rounded-full p-0.5"><Check className="h-3 w-3" /></span>}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="text-sm font-medium">Name</label>
+              <Input value={name} onChange={(e) => setName(e.target.value)} className="mt-1.5" placeholder="e.g. Max" data-testid="hire-name-input" />
+            </div>
+            <div>
+              <label className="text-sm font-medium">Company</label>
+              <Input value={company} onChange={(e) => setCompany(e.target.value)} className="mt-1.5" placeholder="optional" />
+            </div>
+          </div>
+          <div>
+            <label className="text-sm font-medium">Role / Title</label>
+            <Input value={role} onChange={(e) => setRole(e.target.value)} className="mt-1.5" placeholder="e.g. Research Analyst" list="role-presets-hire" data-testid="hire-role-input" />
+            <datalist id="role-presets-hire">{ROLE_PRESETS.map((r) => <option key={r} value={r} />)}</datalist>
+          </div>
+          <div>
+            <label className="text-sm font-medium">Personality / Tone</label>
+            <Select value={tone} onValueChange={setTone}><SelectTrigger className="mt-1.5"><SelectValue /></SelectTrigger>
+              <SelectContent>{TONES.map((t) => <SelectItem key={t} value={t} className="capitalize">{t}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <label className="text-sm font-medium">Areas of expertise</label>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {EXPERTISE_OPTIONS.map((item) => {
+                const active = expertise.includes(item);
+                return (
+                  <button type="button" key={item} onClick={() => toggle(item)}>
+                    <Badge variant={active ? "default" : "outline"} className={`cursor-pointer px-3 py-1 ${active ? "" : "hover:bg-muted"}`}>{active && <Check className="h-3 w-3 mr-1" />}{item}</Badge>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div>
+            <label className="text-sm font-medium">Instructions (optional)</label>
+            <Textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} className="mt-1.5 min-h-[70px]" />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={save} disabled={saving} data-testid="hire-dialog-submit-button">{saving && <Loader2 className="h-4 w-4 animate-spin mr-2" />}Hire employee</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

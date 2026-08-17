@@ -25,7 +25,7 @@ const STATUS_BADGE = {
   done: "bg-[color:rgba(31,122,77,0.14)] text-[color:#1F7A4D]",
 };
 
-export default function TasksBoard({ thread, onChanged }) {
+export default function TasksBoard({ thread, employee, onChanged }) {
   const [tasks, setTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -37,14 +37,14 @@ export default function TasksBoard({ thread, onChanged }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const t = await listTasks();
+      const t = await listTasks(employee?.id);
       setTasks(t);
     } catch {
       toast.error("Could not load tasks");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [employee?.id]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -52,7 +52,7 @@ export default function TasksBoard({ thread, onChanged }) {
     if (!title.trim()) return;
     setSaving(true);
     try {
-      const task = await createTask({ title: title.trim(), description: desc.trim(), status, thread_id: thread?.id || null });
+      const task = await createTask({ title: title.trim(), description: desc.trim(), status, employee_id: employee?.id || null, thread_id: thread?.id || null });
       setTasks((p) => [task, ...p]);
       setTitle(""); setDesc(""); setStatus("todo"); setOpen(false);
       onChanged?.();

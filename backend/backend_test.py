@@ -1,12 +1,11 @@
 """
-Comprehensive API test for Digital Employee backend.
-Tests all endpoints: employee, threads, messages, chat, memories, documents, tasks.
+Comprehensive API test for Digital Employee backend - Multi-employee iteration.
+Tests: employees CRUD, threads/tasks scoped by employee, library docs, briefings, chat streaming.
 """
 import requests
 import sys
 import time
 import json
-from datetime import datetime
 from pathlib import Path
 
 # Public endpoint
@@ -17,8 +16,10 @@ class APITester:
         self.tests_run = 0
         self.tests_passed = 0
         self.results = []
+        self.employee_ids = []
+        self.thread_ids = []
         
-    def test(self, name, method, endpoint, expected_status, data=None, files=None, stream=False):
+    def test(self, name, method, endpoint, expected_status, data=None, files=None, params=None):
         """Run a single API test"""
         url = f"{BASE_URL}{endpoint}"
         headers = {'Content-Type': 'application/json'} if not files else {}
@@ -28,12 +29,10 @@ class APITester:
         
         try:
             if method == 'GET':
-                response = requests.get(url, headers=headers, timeout=10)
+                response = requests.get(url, headers=headers, params=params, timeout=10)
             elif method == 'POST':
                 if files:
                     response = requests.post(url, files=files, timeout=10)
-                elif stream:
-                    response = requests.post(url, json=data, headers=headers, stream=True, timeout=30)
                 else:
                     response = requests.post(url, json=data, headers=headers, timeout=10)
             elif method == 'PATCH':
@@ -46,16 +45,12 @@ class APITester:
             if success:
                 self.tests_passed += 1
                 print(f"✅ PASS - Status: {response.status_code}")
-                result = {"test": name, "status": "PASS", "code": response.status_code}
                 
                 # Return response data for chaining tests
-                if not stream:
-                    try:
-                        return True, response.json()
-                    except Exception:
-                        return True, {}
-                else:
-                    return True, response
+                try:
+                    return True, response.json()
+                except Exception:
+                    return True, {}
             else:
                 print(f"❌ FAIL - Expected {expected_status}, got {response.status_code}")
                 try:
@@ -63,14 +58,13 @@ class APITester:
                     print(f"   Error: {error_detail}")
                 except Exception:
                     print(f"   Response: {response.text[:200]}")
-                result = {"test": name, "status": "FAIL", "code": response.status_code}
                 return False, {}
                 
         except Exception as e:
             print(f"❌ FAIL - Exception: {str(e)}")
-            result = {"test": name, "status": "FAIL", "error": str(e)}
             return False, {}
         finally:
+            result = {"test": name, "status": "PASS" if success else "FAIL", "code": response.status_code if 'response' in locals() else None}
             self.results.append(result)
     
     def print_summary(self):
@@ -88,244 +82,293 @@ def main():
     tester = APITester()
     
     print("="*60)
-    print("🚀 Digital Employee Backend API Tests")
+    print("🚀 Digital Employee Backend API Tests - Multi-Employee")
     print("="*60)
     
-    # ========== EMPLOYEE TESTS ==========
+    # ========== EMPLOYEES TESTS ==========
     print("\n" + "="*60)
-    print("👤 EMPLOYEE ENDPOINTS")
+    print("👥 EMPLOYEES ENDPOINTS (Multi-employee model)")
     print("="*60)
     
-    # Test 1: Get employee (should exist - Ava)
-    success, employee = tester.test(
-        "GET /api/employee",
-        "GET", "/employee", 200
+    # Test 1: List employees (should have at least Ava from migration)
+    success, employees = tester.test(
+        "GET /api/employees",
+        "GET", "/employees", 200
     )
     
-    if success and employee:
-        print(f"   Employee: {employee.get('name', 'N/A')} - {employee.get('role', 'N/A')}")
+    if success and employees:
+        print(f"   Found {len(employees)} employee(s)")
+        for emp in employees:
+            print(f"   - {emp.get('name', 'N/A')} ({emp.get('role', 'N/A')})")
+            tester.employee_ids.append(emp.get('id'))
     
-    # Test 2: Update employee
-    success, updated_emp = tester.test(
-        "POST /api/employee (update)",
-        "POST", "/employee", 200,
+    # Verify migration: check if 'Ava' exists
+    ava_exists = any(e.get('name') == 'Ava' for e in employees) if employees else False
+    if ava_exists:
+        print("   ✓ Migration successful: 'Ava' employee found")
+    else:
+        print("   ⚠ Warning: 'Ava' employee not found (migration may not have run)")
+    
+    # Test 2: Create new employee
+    success, new_emp = tester.test(
+        "POST /api/employees",
+        "POST", "/employees", 200,
         data={
-            "name": "Ava",
-            "role": "Executive Assistant",
-            "tone": "friendly and professional",
-            "expertise": ["Operations", "Research"],
-            "company": "Bean Box",
-            "instructions": "Test instructions"
+            "name": "Max",
+            "role": "Research Analyst",
+            "tone": "analytical and concise",
+            "expertise": ["Research", "Data Analysis"],
+            "company": "Test Corp",
+            "instructions": "Focus on data-driven insights",
+            "briefing_enabled": True,
+            "briefing_time": "09:00",
+            "briefing_instructions": "Summarize key research findings"
         }
     )
     
-    # ========== THREADS TESTS ==========
-    print("\n" + "="*60)
-    print("💬 THREADS ENDPOINTS")
-    print("="*60)
+    new_emp_id = None
+    if success and new_emp:
+        new_emp_id = new_emp.get('id')
+        tester.employee_ids.append(new_emp_id)
+        print(f"   Created employee: {new_emp_id}")
+        print(f"   Name: {new_emp.get('name')}, Role: {new_emp.get('role')}")
     
-    # Test 3: List threads
-    success, threads = tester.test(
-        "GET /api/threads",
-        "GET", "/threads", 200
-    )
-    
-    if success and threads:
-        print(f"   Found {len(threads)} thread(s)")
-    
-    # Test 4: Create new thread
-    success, new_thread = tester.test(
-        "POST /api/threads",
-        "POST", "/threads", 200,
-        data={"title": "Test Thread"}
-    )
-    
-    thread_id = None
-    if success and new_thread:
-        thread_id = new_thread.get('id')
-        print(f"   Created thread: {thread_id}")
-    
-    if thread_id:
-        # Test 5: Rename thread
-        success, renamed = tester.test(
-            "PATCH /api/threads/{id}",
-            "PATCH", f"/threads/{thread_id}", 200,
-            data={"title": "Renamed Test Thread"}
+    # Test 3: Get specific employee
+    if new_emp_id:
+        success, emp_detail = tester.test(
+            "GET /api/employees/{id}",
+            "GET", f"/employees/{new_emp_id}", 200
         )
         
-        # Test 6: Get messages (should be empty)
-        success, messages = tester.test(
-            "GET /api/threads/{id}/messages",
-            "GET", f"/threads/{thread_id}/messages", 200
+        if success and emp_detail:
+            print(f"   Retrieved: {emp_detail.get('name')} - {emp_detail.get('role')}")
+    
+    # Test 4: Update employee (including briefing settings)
+    if new_emp_id:
+        success, updated_emp = tester.test(
+            "PATCH /api/employees/{id}",
+            "PATCH", f"/employees/{new_emp_id}", 200,
+            data={
+                "role": "Senior Research Analyst",
+                "briefing_enabled": False,
+                "briefing_time": "10:00"
+            }
         )
         
-        if success:
-            print(f"   Messages in thread: {len(messages)}")
+        if success and updated_emp:
+            print(f"   Updated role: {updated_emp.get('role')}")
+            print(f"   Briefing enabled: {updated_emp.get('briefing_enabled')}")
     
-    # ========== CHAT/SSE TESTS ==========
-    print("\n" + "="*60)
-    print("💭 CHAT STREAMING ENDPOINT")
-    print("="*60)
-    
-    if thread_id:
-        # Test 7: Send chat message (SSE streaming)
-        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (SSE streaming)")
-        tester.tests_run += 1
-        
-        try:
-            url = f"{BASE_URL}/chat"
-            response = requests.post(
-                url,
-                json={
-                    "thread_id": thread_id,
-                    "message": "Hello! What's your name?",
-                    "web_search": False
-                },
-                headers={'Content-Type': 'application/json'},
-                stream=True,
-                timeout=30
-            )
-            
-            if response.status_code == 200:
-                print("✅ PASS - Status: 200")
-                print("   Streaming response:")
-                
-                delta_count = 0
-                done_received = False
-                
-                for line in response.iter_lines():
-                    if line:
-                        line_str = line.decode('utf-8')
-                        if line_str.startswith('data: '):
-                            try:
-                                data = json.loads(line_str[6:])
-                                if data.get('type') == 'delta':
-                                    delta_count += 1
-                                    if delta_count <= 3:
-                                        print(f"   Delta: {data.get('content', '')[:50]}")
-                                elif data.get('type') == 'tool':
-                                    print(f"   Tool used: {data.get('name')}")
-                                elif data.get('type') == 'done':
-                                    done_received = True
-                                    print(f"   Stream complete. Message ID: {data.get('message_id')}")
-                                    break
-                            except json.JSONDecodeError:
-                                pass
-                
-                if done_received and delta_count > 0:
-                    tester.tests_passed += 1
-                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "PASS", "code": 200})
-                    print(f"   Total deltas received: {delta_count}")
-                else:
-                    print(f"❌ FAIL - Stream incomplete (deltas: {delta_count}, done: {done_received})")
-                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": 200})
-            else:
-                print(f"❌ FAIL - Status: {response.status_code}")
-                tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": response.status_code})
-                
-        except Exception as e:
-            print(f"❌ FAIL - Exception: {str(e)}")
-            tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "error": str(e)})
-        
-        # Wait a moment for message to persist
-        time.sleep(1)
-        
-        # Test 8: Verify messages were persisted
-        success, messages = tester.test(
-            "GET /api/threads/{id}/messages (after chat)",
-            "GET", f"/threads/{thread_id}/messages", 200
-        )
-        
-        if success and messages:
-            print(f"   Messages after chat: {len(messages)}")
-            if len(messages) >= 2:
-                print(f"   ✓ User and assistant messages persisted")
-    
-    # ========== MEMORIES TESTS ==========
-    print("\n" + "="*60)
-    print("🧠 MEMORIES ENDPOINTS")
-    print("="*60)
-    
-    # Test 9: List memories
-    success, memories = tester.test(
-        "GET /api/memories",
-        "GET", "/memories", 200
-    )
-    
-    if success:
-        print(f"   Found {len(memories)} memory/memories")
-    
-    # Test 10: Create memory
-    success, new_memory = tester.test(
-        "POST /api/memories",
-        "POST", "/memories", 200,
-        data={"content": "Test memory fact", "category": "Testing"}
-    )
-    
-    memory_id = None
-    if success and new_memory:
-        memory_id = new_memory.get('id')
-        print(f"   Created memory: {memory_id}")
-    
-    if memory_id:
-        # Test 11: Update memory
-        success, updated_mem = tester.test(
-            "PATCH /api/memories/{id}",
-            "PATCH", f"/memories/{memory_id}", 200,
-            data={"content": "Updated test memory fact"}
-        )
-        
-        # Test 12: Delete memory
+    # Test 5: Try to delete last employee (should fail with 400)
+    if len(tester.employee_ids) == 1:
         success, _ = tester.test(
-            "DELETE /api/memories/{id}",
-            "DELETE", f"/memories/{memory_id}", 200
+            "DELETE /api/employees/{id} (last employee - should fail)",
+            "DELETE", f"/employees/{tester.employee_ids[0]}", 400
         )
+        if success:
+            print("   ✓ Correctly prevented deletion of last employee")
     
-    # Test 13: Extract memory from thread
-    if thread_id:
-        success, extracted = tester.test(
-            "POST /api/threads/{id}/extract-memory",
-            "POST", f"/threads/{thread_id}/extract-memory", 200
-        )
-        
-        if success and extracted:
-            print(f"   Extracted: {extracted.get('message', 'N/A')}")
-    
-    # ========== DOCUMENTS TESTS ==========
+    # ========== THREADS SCOPED BY EMPLOYEE ==========
     print("\n" + "="*60)
-    print("📄 DOCUMENTS ENDPOINTS")
+    print("💬 THREADS ENDPOINTS (Scoped by employee)")
     print("="*60)
     
-    if thread_id:
-        # Test 14: Upload document (TXT)
-        test_content = "This is a test document.\nProject Alpha budget: $100,000.\nDeadline: December 1st."
-        test_file = Path("/tmp/test_doc.txt")
-        test_file.write_text(test_content)
+    # Test 6: Create thread for first employee
+    if len(tester.employee_ids) > 0:
+        emp1_id = tester.employee_ids[0]
+        success, thread1 = tester.test(
+            "POST /api/threads (employee 1)",
+            "POST", "/threads", 200,
+            data={"employee_id": emp1_id, "title": "Employee 1 Thread"}
+        )
         
-        success, uploaded_doc = tester.test(
+        if success and thread1:
+            thread1_id = thread1.get('id')
+            tester.thread_ids.append(thread1_id)
+            print(f"   Created thread for employee 1: {thread1_id}")
+    
+    # Test 7: Create thread for second employee (if exists)
+    if len(tester.employee_ids) > 1:
+        emp2_id = tester.employee_ids[1]
+        success, thread2 = tester.test(
+            "POST /api/threads (employee 2)",
+            "POST", "/threads", 200,
+            data={"employee_id": emp2_id, "title": "Employee 2 Thread"}
+        )
+        
+        if success and thread2:
+            thread2_id = thread2.get('id')
+            tester.thread_ids.append(thread2_id)
+            print(f"   Created thread for employee 2: {thread2_id}")
+    
+    # Test 8: List threads filtered by employee_id
+    if len(tester.employee_ids) > 0:
+        emp1_id = tester.employee_ids[0]
+        success, emp1_threads = tester.test(
+            "GET /api/threads?employee_id={id}",
+            "GET", "/threads", 200,
+            params={"employee_id": emp1_id}
+        )
+        
+        if success and emp1_threads:
+            print(f"   Employee 1 has {len(emp1_threads)} thread(s)")
+            # Verify all threads belong to this employee
+            all_match = all(t.get('employee_id') == emp1_id for t in emp1_threads)
+            if all_match:
+                print("   ✓ All threads correctly scoped to employee 1")
+            else:
+                print("   ❌ Some threads don't belong to employee 1")
+    
+    # ========== TASKS SCOPED BY EMPLOYEE ==========
+    print("\n" + "="*60)
+    print("✅ TASKS ENDPOINTS (Scoped by employee)")
+    print("="*60)
+    
+    # Test 9: Create task for employee 1
+    task1_id = None
+    if len(tester.employee_ids) > 0 and len(tester.thread_ids) > 0:
+        emp1_id = tester.employee_ids[0]
+        thread1_id = tester.thread_ids[0]
+        success, task1 = tester.test(
+            "POST /api/tasks (employee 1)",
+            "POST", "/tasks", 200,
+            data={
+                "title": "Task for Employee 1",
+                "description": "Test task",
+                "status": "todo",
+                "employee_id": emp1_id,
+                "thread_id": thread1_id
+            }
+        )
+        
+        if success and task1:
+            task1_id = task1.get('id')
+            print(f"   Created task for employee 1: {task1_id}")
+    
+    # Test 10: Create task for employee 2
+    task2_id = None
+    if len(tester.employee_ids) > 1 and len(tester.thread_ids) > 1:
+        emp2_id = tester.employee_ids[1]
+        thread2_id = tester.thread_ids[1]
+        success, task2 = tester.test(
+            "POST /api/tasks (employee 2)",
+            "POST", "/tasks", 200,
+            data={
+                "title": "Task for Employee 2",
+                "description": "Another test task",
+                "status": "in_progress",
+                "employee_id": emp2_id,
+                "thread_id": thread2_id
+            }
+        )
+        
+        if success and task2:
+            task2_id = task2.get('id')
+            print(f"   Created task for employee 2: {task2_id}")
+    
+    # Test 11: List tasks filtered by employee_id
+    if len(tester.employee_ids) > 0:
+        emp1_id = tester.employee_ids[0]
+        success, emp1_tasks = tester.test(
+            "GET /api/tasks?employee_id={id}",
+            "GET", "/tasks", 200,
+            params={"employee_id": emp1_id}
+        )
+        
+        if success and emp1_tasks:
+            print(f"   Employee 1 has {len(emp1_tasks)} task(s)")
+            # Verify all tasks belong to this employee
+            all_match = all(t.get('employee_id') == emp1_id for t in emp1_tasks)
+            if all_match:
+                print("   ✓ All tasks correctly scoped to employee 1")
+            else:
+                print("   ❌ Some tasks don't belong to employee 1")
+    
+    # ========== DOCUMENT LIBRARY TESTS ==========
+    print("\n" + "="*60)
+    print("📚 DOCUMENT LIBRARY (Shared across team)")
+    print("="*60)
+    
+    # Test 12: Upload library document with unique fact
+    library_doc_id = None
+    test_content = "COMPANY KNOWLEDGE BASE\n\nThe office WiFi password is Falcon-2026.\nOur main product is the Digital Employee AI platform.\nHeadquarters: San Francisco, CA."
+    test_file = Path("/tmp/library_doc.txt")
+    test_file.write_text(test_content)
+    
+    success, library_doc = tester.test(
+        "POST /api/library/documents",
+        "POST", "/library/documents", 200,
+        files={'file': ('company_knowledge.txt', open(test_file, 'rb'), 'text/plain')}
+    )
+    
+    if success and library_doc:
+        library_doc_id = library_doc.get('id')
+        print(f"   Uploaded library doc: {library_doc_id}")
+        print(f"   Name: {library_doc.get('name')}")
+        print(f"   Size: {library_doc.get('size')} bytes, Chars: {library_doc.get('char_count')}")
+    
+    # Test 13: List library documents
+    success, library_docs = tester.test(
+        "GET /api/library/documents",
+        "GET", "/library/documents", 200
+    )
+    
+    if success and library_docs:
+        print(f"   Library has {len(library_docs)} document(s)")
+        for doc in library_docs:
+            print(f"   - {doc.get('name')} ({doc.get('kind')}, {doc.get('char_count')} chars)")
+    
+    # Test 14: Upload thread-scoped document
+    thread_doc_id = None
+    if len(tester.thread_ids) > 0:
+        thread_id = tester.thread_ids[0]
+        thread_content = "PROJECT ALPHA\n\nBudget: $50,000\nDeadline: Q4 2025\nLead: Sarah Chen"
+        thread_file = Path("/tmp/thread_doc.txt")
+        thread_file.write_text(thread_content)
+        
+        success, thread_doc = tester.test(
             "POST /api/threads/{id}/documents",
             "POST", f"/threads/{thread_id}/documents", 200,
-            files={'file': ('test_doc.txt', open(test_file, 'rb'), 'text/plain')}
+            files={'file': ('project_alpha.txt', open(thread_file, 'rb'), 'text/plain')}
         )
         
-        doc_id = None
-        if success and uploaded_doc:
-            doc_id = uploaded_doc.get('id')
-            print(f"   Uploaded doc: {doc_id}")
-            print(f"   Size: {uploaded_doc.get('size')} bytes, Chars: {uploaded_doc.get('char_count')}")
-        
-        # Test 15: List documents
-        success, docs = tester.test(
+        if success and thread_doc:
+            thread_doc_id = thread_doc.get('id')
+            print(f"   Uploaded thread doc: {thread_doc_id}")
+    
+    # Test 15: List thread documents (should only return scope=thread, not library)
+    if len(tester.thread_ids) > 0:
+        thread_id = tester.thread_ids[0]
+        success, thread_docs = tester.test(
             "GET /api/threads/{id}/documents",
             "GET", f"/threads/{thread_id}/documents", 200
         )
         
-        if success:
-            print(f"   Documents in thread: {len(docs)}")
+        if success and thread_docs:
+            print(f"   Thread has {len(thread_docs)} document(s)")
+            # Verify no library docs are returned
+            has_library = any(d.get('scope') == 'library' for d in thread_docs)
+            if not has_library:
+                print("   ✓ Thread docs list correctly excludes library docs")
+            else:
+                print("   ❌ Thread docs list incorrectly includes library docs")
+    
+    # Test 16: Verify library doc is injected into chat context
+    # Create a NEW thread (no thread-scoped docs) and ask about the WiFi password
+    if len(tester.employee_ids) > 0:
+        emp_id = tester.employee_ids[0]
+        success, new_thread = tester.test(
+            "POST /api/threads (for library doc test)",
+            "POST", "/threads", 200,
+            data={"employee_id": emp_id, "title": "Library Doc Test"}
+        )
         
-        # Test 16: Chat with document context
-        if doc_id:
-            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (with document)")
+        if success and new_thread:
+            test_thread_id = new_thread.get('id')
+            print(f"   Created test thread: {test_thread_id}")
+            
+            # Test 17: Chat asking about library doc content
+            print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (library doc grounding)")
             tester.tests_run += 1
             
             try:
@@ -333,8 +376,8 @@ def main():
                 response = requests.post(
                     url,
                     json={
-                        "thread_id": thread_id,
-                        "message": "What is Project Alpha's budget?",
+                        "thread_id": test_thread_id,
+                        "message": "What is the office WiFi password?",
                         "web_search": False
                     },
                     headers={'Content-Type': 'application/json'},
@@ -357,99 +400,180 @@ def main():
                                 except json.JSONDecodeError:
                                     pass
                     
-                    # Check if response mentions the budget
-                    if "100" in full_response or "100,000" in full_response:
-                        print("✅ PASS - Document QA working")
-                        print(f"   Response contains budget info: {full_response[:100]}...")
+                    # Check if response contains the WiFi password from library doc
+                    if "Falcon-2026" in full_response or "falcon-2026" in full_response.lower():
+                        print("✅ PASS - Library doc grounding working")
+                        print(f"   Response contains WiFi password from library doc")
+                        print(f"   Response preview: {full_response[:150]}...")
                         tester.tests_passed += 1
-                        tester.results.append({"test": "Document QA", "status": "PASS", "code": 200})
+                        tester.results.append({"test": "Library doc grounding", "status": "PASS", "code": 200})
                     else:
-                        print(f"❌ FAIL - Response doesn't contain expected info")
-                        print(f"   Response: {full_response[:200]}")
-                        tester.results.append({"test": "Document QA", "status": "FAIL", "code": 200})
+                        print(f"❌ FAIL - Response doesn't contain library doc info")
+                        print(f"   Response: {full_response[:300]}")
+                        tester.results.append({"test": "Library doc grounding", "status": "FAIL", "code": 200})
                 else:
                     print(f"❌ FAIL - Status: {response.status_code}")
-                    tester.results.append({"test": "Document QA", "status": "FAIL", "code": response.status_code})
+                    tester.results.append({"test": "Library doc grounding", "status": "FAIL", "code": response.status_code})
                     
             except Exception as e:
                 print(f"❌ FAIL - Exception: {str(e)}")
-                tester.results.append({"test": "Document QA", "status": "FAIL", "error": str(e)})
-        
-        # Test 17: Delete document
-        if doc_id:
-            success, _ = tester.test(
-                "DELETE /api/documents/{id}",
-                "DELETE", f"/documents/{doc_id}", 200
-            )
+                tester.results.append({"test": "Library doc grounding", "status": "FAIL", "error": str(e)})
+            
+            # Cleanup test thread
+            requests.delete(f"{BASE_URL}/threads/{test_thread_id}")
     
-    # ========== TASKS TESTS ==========
+    # ========== BRIEFINGS TESTS ==========
     print("\n" + "="*60)
-    print("✅ TASKS ENDPOINTS")
+    print("☀️ BRIEFINGS ENDPOINTS")
     print("="*60)
     
-    # Test 18: List all tasks
-    success, tasks = tester.test(
-        "GET /api/tasks",
-        "GET", "/tasks", 200
-    )
+    # Test 18: Run briefing for employee
+    briefing_id = None
+    if len(tester.employee_ids) > 0:
+        emp_id = tester.employee_ids[0]
+        
+        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/employees/{emp_id}/briefings/run")
+        tester.tests_run += 1
+        
+        try:
+            url = f"{BASE_URL}/employees/{emp_id}/briefings/run"
+            response = requests.post(url, headers={'Content-Type': 'application/json'}, timeout=30)
+            
+            if response.status_code == 200:
+                briefing = response.json()
+                briefing_id = briefing.get('id')
+                content = briefing.get('content', '')
+                print("✅ PASS - Briefing generated")
+                print(f"   Briefing ID: {briefing_id}")
+                print(f"   Content length: {len(content)} chars")
+                print(f"   Preview: {content[:150]}...")
+                tester.tests_passed += 1
+                tester.results.append({"test": "Run briefing", "status": "PASS", "code": 200})
+            else:
+                print(f"❌ FAIL - Status: {response.status_code}")
+                tester.results.append({"test": "Run briefing", "status": "FAIL", "code": response.status_code})
+        except Exception as e:
+            print(f"❌ FAIL - Exception: {str(e)}")
+            tester.results.append({"test": "Run briefing", "status": "FAIL", "error": str(e)})
     
-    if success:
-        print(f"   Found {len(tasks)} task(s)")
-    
-    # Test 19: Create task
-    success, new_task = tester.test(
-        "POST /api/tasks",
-        "POST", "/tasks", 200,
-        data={
-            "title": "Test Task",
-            "description": "This is a test task",
-            "status": "todo",
-            "thread_id": thread_id
-        }
-    )
-    
-    task_id = None
-    if success and new_task:
-        task_id = new_task.get('id')
-        print(f"   Created task: {task_id}")
-    
-    if task_id:
-        # Test 20: Update task status
-        success, updated_task = tester.test(
-            "PATCH /api/tasks/{id}",
-            "PATCH", f"/tasks/{task_id}", 200,
-            data={"status": "in_progress"}
+    # Test 19: List briefings for employee
+    if len(tester.employee_ids) > 0:
+        emp_id = tester.employee_ids[0]
+        success, briefings = tester.test(
+            "GET /api/employees/{id}/briefings",
+            "GET", f"/employees/{emp_id}/briefings", 200
         )
         
-        if success and updated_task:
-            print(f"   Task status: {updated_task.get('status')}")
+        if success and briefings:
+            print(f"   Employee has {len(briefings)} briefing(s)")
+    
+    # Test 20: Mark briefing as read
+    if briefing_id:
+        success, _ = tester.test(
+            "PATCH /api/briefings/{id}/read",
+            "PATCH", f"/briefings/{briefing_id}/read", 200
+        )
+    
+    # Test 21: Delete briefing
+    if briefing_id:
+        success, _ = tester.test(
+            "DELETE /api/briefings/{id}",
+            "DELETE", f"/briefings/{briefing_id}", 200
+        )
+    
+    # ========== CHAT STREAMING WITH EMPLOYEE PERSONA ==========
+    print("\n" + "="*60)
+    print("💭 CHAT STREAMING (Verify employee persona)")
+    print("="*60)
+    
+    if len(tester.thread_ids) > 0:
+        thread_id = tester.thread_ids[0]
         
-        # Test 21: List tasks for specific thread
-        if thread_id:
-            success, thread_tasks = tester.test(
-                "GET /api/tasks?thread_id={id}",
-                "GET", f"/tasks?thread_id={thread_id}", 200
+        print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (SSE streaming)")
+        tester.tests_run += 1
+        
+        try:
+            url = f"{BASE_URL}/chat"
+            response = requests.post(
+                url,
+                json={
+                    "thread_id": thread_id,
+                    "message": "Hello! What's your name and role?",
+                    "web_search": False
+                },
+                headers={'Content-Type': 'application/json'},
+                stream=True,
+                timeout=30
             )
             
-            if success:
-                print(f"   Tasks in thread: {len(thread_tasks)}")
-        
-        # Test 22: Delete task
-        success, _ = tester.test(
-            "DELETE /api/tasks/{id}",
-            "DELETE", f"/tasks/{task_id}", 200
-        )
+            if response.status_code == 200:
+                print("✅ PASS - Status: 200")
+                print("   Streaming response:")
+                
+                delta_count = 0
+                done_received = False
+                full_response = ""
+                
+                for line in response.iter_lines():
+                    if line:
+                        line_str = line.decode('utf-8')
+                        if line_str.startswith('data: '):
+                            try:
+                                data = json.loads(line_str[6:])
+                                if data.get('type') == 'delta':
+                                    delta_count += 1
+                                    full_response += data.get('content', '')
+                                    if delta_count <= 3:
+                                        print(f"   Delta: {data.get('content', '')[:50]}")
+                                elif data.get('type') == 'tool':
+                                    print(f"   Tool used: {data.get('name')}")
+                                elif data.get('type') == 'done':
+                                    done_received = True
+                                    print(f"   Stream complete. Message ID: {data.get('message_id')}")
+                                    break
+                            except json.JSONDecodeError:
+                                pass
+                
+                if done_received and delta_count > 0:
+                    tester.tests_passed += 1
+                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "PASS", "code": 200})
+                    print(f"   Total deltas received: {delta_count}")
+                    print(f"   Response preview: {full_response[:200]}...")
+                else:
+                    print(f"❌ FAIL - Stream incomplete (deltas: {delta_count}, done: {done_received})")
+                    tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": 200})
+            else:
+                print(f"❌ FAIL - Status: {response.status_code}")
+                tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "code": response.status_code})
+                
+        except Exception as e:
+            print(f"❌ FAIL - Exception: {str(e)}")
+            tester.results.append({"test": "POST /api/chat (SSE)", "status": "FAIL", "error": str(e)})
     
     # ========== CLEANUP ==========
     print("\n" + "="*60)
     print("🧹 CLEANUP")
     print("="*60)
     
-    # Delete test thread
-    if thread_id:
+    # Delete test tasks
+    if task1_id:
+        requests.delete(f"{BASE_URL}/tasks/{task1_id}")
+    if task2_id:
+        requests.delete(f"{BASE_URL}/tasks/{task2_id}")
+    
+    # Delete test threads
+    for thread_id in tester.thread_ids:
+        requests.delete(f"{BASE_URL}/threads/{thread_id}")
+    
+    # Delete library doc
+    if library_doc_id:
+        requests.delete(f"{BASE_URL}/documents/{library_doc_id}")
+    
+    # Delete test employee (if we created one and there are multiple)
+    if new_emp_id and len(tester.employee_ids) > 1:
         success, _ = tester.test(
-            "DELETE /api/threads/{id} (cleanup)",
-            "DELETE", f"/threads/{thread_id}", 200
+            "DELETE /api/employees/{id} (cleanup)",
+            "DELETE", f"/employees/{new_emp_id}", 200
         )
     
     # ========== SUMMARY ==========

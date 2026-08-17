@@ -177,3 +177,55 @@ async def suggest_thread_title(first_message: str) -> str:
         return "New Conversation"
     title = "".join(collected).strip().strip('"').strip()
     return title[:60] or "New Conversation"
+
+
+async def generate_briefing(
+    employee: Dict,
+    memories: List[Dict],
+    tasks: List[Dict],
+    use_web_search: bool = True,
+) -> str:
+    """Generate a daily briefing in the employee's voice."""
+    name = employee.get("name", "Ava")
+    role = employee.get("role", "Assistant")
+    tone = employee.get("tone", "friendly and professional")
+    company = employee.get("company", "")
+    custom = employee.get("briefing_instructions", "")
+
+    open_tasks = [t for t in tasks if t.get("status") != "done"]
+    done_tasks = [t for t in tasks if t.get("status") == "done"]
+    task_lines = "\n".join(
+        f"- [{t.get('status')}] {t.get('title')}" for t in open_tasks[:15]
+    ) or "- (no open tasks)"
+    mem_lines = "\n".join(f"- {m.get('content','')}" for m in memories[:12]) or "- (nothing yet)"
+
+    system = (
+        f"You are '{name}', a digital employee working as a {role}"
+        + (f" at {company}" if company else "")
+        + f". Your style is {tone}. Write a concise, well-structured DAILY BRIEFING for your manager "
+        "using markdown. Keep it skimmable: a short warm greeting, a 'Your open tasks' section, "
+        "2-4 concrete 'Suggested focus for today' bullets, and one short closing line. "
+        "Do NOT invent facts. If web search is available and relevant to your role/instructions, "
+        "you may include 1-2 timely, cited notes. Keep it under ~250 words."
+    )
+    if custom:
+        system += f"\n\nManager's briefing instructions: {custom}"
+
+    context = (
+        f"Open tasks:\n{task_lines}\n\n"
+        f"Completed recently: {len(done_tasks)} task(s).\n\n"
+        f"What you know about your manager/business (memory):\n{mem_lines}\n\n"
+        "Write today's briefing now."
+    )
+
+    chat = build_chat("briefing-" + str(employee.get("id", "x")), system, use_web_search=use_web_search)
+    collected = []
+    try:
+        async for ev in chat.stream_message(UserMessage(text=context)):
+            if isinstance(ev, TextDelta):
+                collected.append(ev.content)
+            elif isinstance(ev, StreamDone):
+                break
+    except Exception as e:
+        return f"I couldn't generate today's briefing (error: {e})."
+    return "".join(collected).strip() or "No briefing content was generated."

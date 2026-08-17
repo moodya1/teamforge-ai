@@ -12,7 +12,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { saveEmployee } from "@/lib/api";
+import { createEmployee } from "@/lib/api";
 import { TONES, EXPERTISE_OPTIONS, ROLE_PRESETS, AVATAR_PRESETS, initials } from "@/lib/constants";
 import { toast } from "sonner";
 import { Loader2, Check, Sparkles, Brain, FileText, Globe } from "lucide-react";
@@ -41,7 +41,7 @@ export default function Onboarding({ onHired }) {
     }
     setSaving(true);
     try {
-      const emp = await saveEmployee({
+      const emp = await createEmployee({
         name: name.trim(),
         role: role.trim(),
         tone,

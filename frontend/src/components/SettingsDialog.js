@@ -10,7 +10,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { saveEmployee } from "@/lib/api";
+import { updateEmployee } from "@/lib/api";
 import { TONES, EXPERTISE_OPTIONS, AVATAR_PRESETS, initials } from "@/lib/constants";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -47,7 +47,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
     }
     setSaving(true);
     try {
-      const emp = await saveEmployee({
+      const emp = await updateEmployee(employee.id, {
         name: name.trim(), role: role.trim(), tone, expertise,
         company: company.trim(), instructions: instructions.trim(), avatar,
       });

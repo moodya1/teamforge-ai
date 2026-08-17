@@ -4,6 +4,11 @@
 - Phase 1 (Core POC): ✅ COMPLETE — all 5 core tests pass (persona, streaming, memory persistence, doc extraction+QA, web_search).
 - Phase 2 (V1 App): ✅ COMPLETE — backend (employee/threads/messages SSE/memories/documents/tasks) + full React workspace. Testing: Backend 100% (23/23), Frontend 95% (no critical/UI/integration bugs).
 
+## STATUS
+- Phase 1 (Core POC): ✅ COMPLETE
+- Phase 2 (V1 App): ✅ COMPLETE — Backend 100%, Frontend 95%.
+- Phase 3-6 (Team + Scheduled Briefings + Doc Library + Voice): ✅ COMPLETE — Backend 100% (22/22), Frontend 95%, zero bugs. Library-doc grounding verified.
+
 ## 1. Objectives
 - Deliver a configurable “Digital Employee” (persona + workspace) that can: chat with streaming, remember across sessions, use uploaded documents as context, perform real-time web research, and manage tasks across multiple project threads.
 - Prove the core, failure-prone flow in isolation (LLM streaming + Anthropic web_search + persistence + doc extraction) before building the full app.

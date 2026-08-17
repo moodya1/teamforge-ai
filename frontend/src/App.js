@@ -1,19 +1,19 @@
 import { useEffect, useState } from "react";
 import "@/App.css";
 import { Toaster } from "@/components/ui/sonner";
-import { getEmployee } from "@/lib/api";
+import { listEmployees } from "@/lib/api";
 import Onboarding from "@/components/Onboarding";
 import Workspace from "@/components/Workspace";
 import { Loader2 } from "lucide-react";
 
 function App() {
-  const [employee, setEmployee] = useState(null);
+  const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const refresh = async () => {
     try {
-      const emp = await getEmployee();
-      setEmployee(emp);
+      const list = await listEmployees();
+      setEmployees(list);
     } catch (e) {
       console.error(e);
     } finally {
@@ -21,9 +21,7 @@ function App() {
     }
   };
 
-  useEffect(() => {
-    refresh();
-  }, []);
+  useEffect(() => { refresh(); }, []);
 
   if (loading) {
     return (
@@ -35,10 +33,10 @@ function App() {
 
   return (
     <div className="App">
-      {!employee ? (
-        <Onboarding onHired={(emp) => setEmployee(emp)} />
+      {employees.length === 0 ? (
+        <Onboarding onHired={(emp) => setEmployees([emp])} />
       ) : (
-        <Workspace employee={employee} onEmployeeChange={setEmployee} />
+        <Workspace employees={employees} setEmployees={setEmployees} />
       )}
       <Toaster position="top-right" richColors />
     </div>

@@ -1,22 +1,22 @@
 [
   {
-    "content": "Phase 1: Core POC (streaming/memory/docs/web_search)",
+    "content": "Phase 3: Team of Employees",
     "status": "completed"
   },
   {
-    "content": "Phase 2: Design guidelines",
+    "content": "Phase 4: Shared Doc Library",
     "status": "completed"
   },
   {
-    "content": "Phase 2: Backend (all /api routes)",
+    "content": "Phase 5: Scheduled Briefings",
     "status": "completed"
   },
   {
-    "content": "Phase 2: Frontend (onboarding, workspace, chat, tasks, memory, docs)",
+    "content": "Phase 6: Voice Chat",
     "status": "completed"
   },
   {
-    "content": "Phase 2: End-to-End testing via testing_agent_v3",
+    "content": "End-to-End testing via testing_agent_v3",
     "status": "completed"
   }
 ]
