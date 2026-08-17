@@ -893,44 +893,51 @@ async def briefing_scheduler():
 
 # ----------------------------- Seeding / Migration -----------------------------
 async def seed_and_migrate():
-    admin_email = os.environ.get("ADMIN_EMAIL", "admin@demo.com").lower()
-    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
-    admin = await db.users.find_one({"email": admin_email})
-    if not admin:
-        admin = {"id": str(uuid.uuid4()), "email": admin_email, "name": "Admin",
-                 "password_hash": auth_mod.hash_password(admin_password), "role": "admin", "created_at": now_iso()}
-        await db.users.insert_one(dict(admin))
-    elif not auth_mod.verify_password(admin_password, admin.get("password_hash", "")):
-        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": auth_mod.hash_password(admin_password)}})
+    """Production-safe startup. Demo admin is ONLY seeded when SEED_DEMO_ADMIN=true.
+    In production there is NO default login — users self-register via /api/auth/register."""
+    seed_demo = os.environ.get("SEED_DEMO_ADMIN", "false").lower() == "true"
+    mem_dir = Path("/app/memory")
 
-    ws = await db.workspaces.find_one({"owner_user_id": admin["id"]}, {"_id": 0})
-    if not ws:
-        ws = await _create_workspace(admin, "Demo Business")
-    ws_id = ws["id"]
+    if seed_demo:
+        admin_email = os.environ.get("ADMIN_EMAIL", "admin@demo.com").lower()
+        admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
+        admin = await db.users.find_one({"email": admin_email})
+        if not admin:
+            admin = {"id": str(uuid.uuid4()), "email": admin_email, "name": "Admin",
+                     "password_hash": auth_mod.hash_password(admin_password), "role": "admin", "created_at": now_iso()}
+            await db.users.insert_one(dict(admin))
+        ws = await db.workspaces.find_one({"owner_user_id": admin["id"]}, {"_id": 0})
+        if not ws:
+            ws = await _create_workspace(admin, "Demo Business")
+        try:
+            mem_dir.mkdir(parents=True, exist_ok=True)
+            (mem_dir / "test_credentials.md").write_text(
+                f"# Test Credentials (SEED_DEMO_ADMIN enabled)\n\n"
+                f"- email: {admin_email}\n- password: {admin_password}\n\n"
+                f"Auth: POST /api/auth/register|login, GET /api/auth/me. "
+                f"Send Authorization: Bearer <token> and X-Workspace-Id: <workspace id>.\n"
+            )
+        except Exception as e:
+            logger.warning(f"could not write test_credentials: {e}")
+    else:
+        # production: ensure no stale demo-credentials file is shipped
+        try:
+            (mem_dir / "test_credentials.md").unlink(missing_ok=True)
+        except Exception:
+            pass
 
-    # migrate orphan domain data
-    for coll in ["employees", "threads", "tasks", "memories", "documents", "briefings"]:
-        await db[coll].update_many({"workspace_id": {"$exists": False}}, {"$set": {"workspace_id": ws_id}})
-    await db.threads.update_many({"is_public": {"$exists": False}}, {"$set": {"is_public": False}})
-
-    if not ws.get("public_employee_id"):
-        emp = await db.employees.find_one({"workspace_id": ws_id})
-        if emp:
-            await db.workspaces.update_one({"id": ws_id}, {"$set": {"public_employee_id": emp["id"]}})
-
-    # write test credentials
-    try:
-        mem_dir = Path("/app/memory")
-        mem_dir.mkdir(parents=True, exist_ok=True)
-        (mem_dir / "test_credentials.md").write_text(
-            f"# Test Credentials\n\n"
-            f"Admin login (email/password auth, Bearer token):\n"
-            f"- email: {admin_email}\n- password: {admin_password}\n\n"
-            f"Auth endpoints: POST /api/auth/register, POST /api/auth/login, GET /api/auth/me\n"
-            f"Send `Authorization: Bearer <token>` and `X-Workspace-Id: <workspace id>` on protected routes.\n"
-        )
-    except Exception as e:
-        logger.warning(f"could not write test_credentials: {e}")
+    # Attach any orphaned (pre-multitenant) domain docs to an existing workspace, if one exists.
+    any_ws = await db.workspaces.find_one({}, {"_id": 0})
+    if any_ws:
+        ws_id = any_ws["id"]
+        for coll in ["employees", "threads", "tasks", "memories", "documents", "briefings"]:
+            await db[coll].update_many({"workspace_id": {"$exists": False}}, {"$set": {"workspace_id": ws_id}})
+        await db.threads.update_many({"is_public": {"$exists": False}}, {"$set": {"is_public": False}})
+        # ensure each workspace has a public employee default
+        async for w in db.workspaces.find({"public_employee_id": {"$in": [None, ""]}}):
+            emp = await db.employees.find_one({"workspace_id": w["id"]})
+            if emp:
+                await db.workspaces.update_one({"id": w["id"]}, {"$set": {"public_employee_id": emp["id"]}})
 
 
 @api_router.get("/")
