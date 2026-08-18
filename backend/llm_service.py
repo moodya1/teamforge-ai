@@ -15,6 +15,23 @@ EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 DEFAULT_PROVIDER = "anthropic"
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
+# Models an employee can be assigned to. Keep in sync with frontend MODEL_OPTIONS.
+ALLOWED_MODELS = {
+    "anthropic": {"claude-sonnet-4-6"},
+    "openai": {"gpt-5.1", "gpt-5"},
+}
+
+
+def resolve_model(employee: Dict) -> tuple:
+    """Return (provider, model) for an employee, falling back to the default
+    Claude model for employees created before model selection existed."""
+    provider = employee.get("ai_provider") or DEFAULT_PROVIDER
+    model = employee.get("ai_model") or DEFAULT_MODEL
+    if provider not in ALLOWED_MODELS or model not in ALLOWED_MODELS.get(provider, set()):
+        return DEFAULT_PROVIDER, DEFAULT_MODEL
+    return provider, model
+
+
 # how much history / doc context to include (keep bounded)
 MAX_HISTORY_MESSAGES = 20
 MAX_DOC_CHARS = 12000
@@ -86,16 +103,25 @@ def build_system_message(
     return "\n\n".join(parts)
 
 
-def build_chat(session_id: str, system_message: str, use_web_search: bool = True):
+def build_chat(
+    session_id: str,
+    system_message: str,
+    use_web_search: bool = True,
+    provider: str = DEFAULT_PROVIDER,
+    model: str = DEFAULT_MODEL,
+):
     chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
         session_id=session_id,
         system_message=system_message,
-    ).with_model(DEFAULT_PROVIDER, DEFAULT_MODEL)
-    if use_web_search:
+    ).with_model(provider, model)
+    if use_web_search and provider == "anthropic":
         chat = chat.with_tools([
             {"type": "web_search_20250305", "name": "web_search", "max_uses": 4}
         ])
+    # Note: OpenAI's web_search_options is NOT supported by gpt-5/gpt-5.1 via the
+    # litellm backend (raises UnsupportedParamsError), so we skip it for openai
+    # models rather than risk breaking every request. Web search is Claude-only for now.
     return chat
 
 
@@ -110,7 +136,8 @@ async def stream_reply(
 ):
     """Async generator yielding dict events: {'type': 'delta'|'tool'|'done', ...}."""
     system_message = build_system_message(employee, memories, history, documents)
-    chat = build_chat(session_id, system_message, use_web_search=use_web_search)
+    provider, model = resolve_model(employee)
+    chat = build_chat(session_id, system_message, use_web_search=use_web_search, provider=provider, model=model)
 
     async for ev in chat.stream_message(UserMessage(text=user_text)):
         if isinstance(ev, TextDelta):
@@ -218,7 +245,8 @@ async def generate_briefing(
         "Write today's briefing now."
     )
 
-    chat = build_chat("briefing-" + str(employee.get("id", "x")), system, use_web_search=use_web_search)
+    provider, model = resolve_model(employee)
+    chat = build_chat("briefing-" + str(employee.get("id", "x")), system, use_web_search=use_web_search, provider=provider, model=model)
     collected = []
     try:
         async for ev in chat.stream_message(UserMessage(text=context)):

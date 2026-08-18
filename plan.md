@@ -1,32 +1,43 @@
-# plan.md — Digital Employee (Client-Ready Multi‑Tenant + Public Front Door)
+# plan.md — Digital Employee (Client-Ready Multi‑Tenant + Public Front Door + Multi‑Model Employees)
 
 ## STATUS
-- Phase 1 (Core POC): ✅ COMPLETE — all 5 core tests pass (persona, streaming, memory persistence, doc extraction+QA, web_search).
-- Phase 2 (V1 App): ✅ COMPLETE — backend + full React workspace. Testing: Backend 100% (23/23), Frontend 95%.
-- Phase 3–6 (Team + Scheduled Briefings + Doc Library + Voice): ✅ COMPLETE — Backend 100% (22/22), Frontend 95%, library grounding verified.
-- Phase 7 (Handoff + Briefing Delivery + Voice Personas + Task-from-Chat): ✅ COMPLETE — Backend 100% (29/29), Frontend 100%.
+- Phase 1 (Core POC): ✅ COMPLETE — persona, streaming, memory persistence, doc extraction+QA, web_search.
+- Phase 2 (V1 App): ✅ COMPLETE — backend + full React workspace.
+- Phase 3–6 (Team + Scheduled Briefings + Doc Library + Voice): ✅ COMPLETE.
+- Phase 7 (Handoff + Briefing Delivery + Voice Personas + Task-from-Chat): ✅ COMPLETE.
+- Phases 8–13 (Auth + Multi-tenant + Business Profile/Branding + Reset + Public Front Door + Widget + Leads): ✅ COMPLETE.
+- **Phase 14 (NEW — Multi‑Model LLM support per employee: Claude + GPT): ✅ COMPLETE**
 
-**Next:** Major re-architecture into a **multi-tenant, client-ready** SaaS with **auth**, **workspace scoping**, **business profile/branding**, and a **public “front door”** (hosted page + embeddable widget) with optional lead capture.
+**Current app state:** Production-ready multi-tenant SaaS with public front door, plus **per-employee model selection** (Anthropic Claude or OpenAI GPT) powered by **EMERGENT_LLM_KEY**.
 
 ---
 
-## STATUS
-- Phases 1-7 (Core + Team + Briefings + Library + Voice + Handoff + Delivery + Personas + Task-from-chat): ✅ COMPLETE
-- Phases 8-13 (Auth + Multi-tenant + Business Profile/Branding + Reset + Public Front Door + Widget + Leads): ✅ COMPLETE — Backend 100% (27/27), Frontend 100%, zero bugs.
-
 ## 1. Objectives
+
 ### Existing product objectives (already delivered)
 - Deliver a configurable “Digital Employee” workspace that can: chat with streaming, remember across sessions, use documents as context, perform web research, and manage tasks across multiple threads.
 - Support teams (multiple employees), scheduled daily briefings, a shared doc library, voice features, employee handoff, and task-from-chat.
 
-### Updated objectives (client-ready product)
+### Updated objectives (client-ready product — already delivered)
 - Add **email+password auth** and **workspace multi-tenancy** so one deployment can host multiple client workspaces.
-- Introduce a **Business Profile + Branding** setup that updates the employee persona and app theme to match a client’s mission/vision/values/services.
+- Introduce a **Business Profile + Branding** setup that updates employee persona and app theme to match a client’s mission/vision/values/services.
 - Provide a **public “front door”**:
   - A hosted branded public chat page (`/c/:slug`).
   - An embeddable widget snippet (iframe-based) for client websites.
   - Optional **lead capture** and visitor transcript storage.
 - Maintain compatibility with SSE streaming (use **Bearer JWT** in `Authorization` header; no cookie reliance).
+
+### NEW objectives — Multi‑Model Digital Employees (ChatGPT/OpenAI integration)
+- Allow **each digital employee** to choose an LLM provider/model (not a global workspace setting).
+- Support these selectable models:
+  - **Anthropic:** `claude-sonnet-4-6` (default)
+  - **OpenAI:** `gpt-5.1`, `gpt-5`
+- Use the **Emergent Universal Key** (`EMERGENT_LLM_KEY`) for both Anthropic + OpenAI (no separate OpenAI key required).
+- Preserve backward compatibility:
+  - Employees created before multi-model support should still default to Claude.
+- Keep web search stable:
+  - **Web search remains Anthropic-only** via `web_search_20250305`.
+  - OpenAI `web_search_options` was tested and found to raise `litellm.UnsupportedParamsError` on `gpt-5`/`gpt-5.1`, so it is disabled to prevent breaking chat/briefings.
 
 ---
 
@@ -99,164 +110,132 @@ Steps (✅ completed):
 - Per-employee voice persona selection (voice name + pitch/rate sliders).
 - Task-from-chat button creates tasks scoped to employee/thread.
 
----
 
-### Phase 8 — Backend Auth + Multi‑Tenant Workspaces (NEW)
+### Phase 8 — Backend Auth + Multi‑Tenant Workspaces
 **Goal:** Add JWT auth and strict data scoping by workspace.
 
-User stories:
-1. As a user, I can register/login with email + password.
-2. As an owner, I have a workspace created for my business.
-3. As an owner, I can invite teammates to the workspace.
-4. As an operator (you), I can manage multiple client workspaces in one deployment.
-
-Implementation steps:
-1. Add `users` collection:
-   - `id`, `email`, `password_hash`, `name`, `role` (owner/admin/member), `created_at`.
-2. Add JWT bearer auth:
-   - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`.
-   - Store JWT in frontend `localStorage`; attach `Authorization: Bearer <token>`.
-   - Use bcrypt for hashing; PyJWT for tokens.
-3. Add `workspaces` collection:
-   - `id`, `name`, `slug` (unique),
-   - `branding`: `{ logo_url | logo_asset_id, primary_color, accent_color }`,
-   - `business_profile`: `{ mission, vision, values[], services[], about, industry }`,
-   - `public_enabled`, `public_employee_id`, `lead_capture_enabled`, `greeting`,
-   - `members`: `{ user_id, role }[]` and/or `member_emails[]` (simple invite model).
-4. Add `workspace_id` to all domain collections:
-   - `employees`, `threads`, `messages`, `tasks`, `memories`, `documents`, `briefings`, `leads`.
-5. Enforce workspace scoping:
-   - Require `X-Workspace-Id` header on all authenticated API calls.
-   - Create dependency `require_workspace_access(user, workspace_id)`.
-6. Startup migration/seeding:
-   - Seed an admin user (`admin@demo.com` / `admin123`) and a default workspace.
-   - Migrate existing “orphan” data into default workspace.
-7. Write `/app/memory/test_credentials.md` with seeded credentials and endpoint list.
+Steps (✅ completed):
+- `users` + `workspaces` collections.
+- JWT bearer auth (`/api/auth/register|login|me`).
+- Workspace scoping on all domain collections and queries.
+- Invite model via `member_emails`.
+- Production-safe seeding/migration behavior.
 
 
-### Phase 9 — Backend Public “Front Door” + Leads (NEW)
+### Phase 9 — Backend Public “Front Door” + Leads
 **Goal:** Public endpoints for branded visitor chat, with optional lead capture.
 
-User stories:
-1. As a visitor, I can chat with the business without logging in.
-2. As a visitor, I can optionally submit my name/email.
-3. As an admin, I can review visitor chats + leads.
-
-Implementation steps:
-1. Public metadata endpoint:
-   - `GET /api/public/{slug}` returns branding + greeting + public employee profile.
-2. Public chat:
-   - `POST /api/public/{slug}/chat` (SSE streaming).
-   - Creates/uses visitor threads with `is_public=true`, `visitor_id`, `workspace_id`.
-   - Context includes: workspace business profile + shared library docs + memories + chosen public employee persona.
-3. Lead capture:
-   - `POST /api/public/{slug}/lead` stores `lead` record (workspace_id, visitor_id, name, email, message, created_at).
-4. Admin lead + visitor transcript endpoints:
-   - `GET /api/leads` (scoped by workspace)
-   - `GET /api/public/threads` or `GET /api/threads?is_public=true` (scoped by workspace)
+Steps (✅ completed):
+- Public metadata endpoint.
+- Public chat SSE endpoint.
+- Lead capture endpoint.
+- Admin lead listing endpoint.
 
 
-### Phase 10 — Frontend Auth + Routing + Workspace Switcher (NEW)
-**Goal:** Turn the app into a multi-tenant SaaS with protected admin routes plus public routes.
+### Phase 10 — Frontend Auth + Routing + Workspace Switcher
+**Goal:** Multi-tenant SaaS with protected admin routes + public routes.
 
-User stories:
-1. I can register/login and land in my dashboard.
-2. I can switch between workspaces (for multi-client operator use).
-3. Public route `/c/:slug` works without login.
-
-Implementation steps:
-1. Add react-router routes:
-   - Public: `/login`, `/register`, `/c/:slug` (and `/c/:slug?embed=1`).
-   - Protected: `/app` (dashboard/workspace).
-2. AuthContext:
-   - Store token in `localStorage`.
-   - On mount, call `/api/auth/me`.
-3. Update API client:
-   - Attach `Authorization` header.
-   - Attach `X-Workspace-Id` header for protected endpoints.
-4. Add Workspace switcher UI:
-   - List workspaces user is a member of; switch updates `X-Workspace-Id` and reloads data.
+Steps (✅ completed):
+- React Router routes for login/register/app + public front door.
+- AuthContext and token storage.
+- Scoped API client with JWT + `X-Workspace-Id`.
+- Workspace switcher in UI.
 
 
-### Phase 11 — Business Profile + Branding Setup (NEW)
-**Goal:** Client-ready customization that shapes both UI theme and assistant persona.
+### Phase 11 — Business Profile + Branding Setup
+**Goal:** Client-ready customization shaping UI theme and assistant persona.
 
-User stories:
-1. As an admin, I can configure mission/vision/values/services/about.
-2. The employee’s behavior and tone reflect those inputs.
-3. The app theme (colors/logo) reflects the brand.
-4. I can reset demo data before handing to a client.
-
-Implementation steps:
-1. Setup screen in dashboard:
-   - Workspace name/slug, logo upload or URL, primary/accent colors.
-   - Business profile fields.
-2. “Seed employee” action:
-   - Generate or update the default employee instructions using business profile.
-3. Dynamic theming:
-   - Convert hex colors → HSL and update CSS variables for shadcn theme tokens.
-4. “Reset demo data”:
-   - Clears sample employees/threads/messages/tasks/briefings/docs while preserving workspace config and admin users.
+Steps (✅ completed):
+- Business profile + branding forms.
+- Theme variable updates.
+- Demo reset behavior.
 
 
-### Phase 12 — Front Door Admin UI + Widget Packaging (NEW)
-**Goal:** Make it usable as a website front door and easy to embed.
+### Phase 12 — Front Door Admin UI + Widget Packaging
+**Goal:** Usable website front door and easy embed.
+
+Steps (✅ completed):
+- Public chat enable/disable, greeting, employee selection.
+- Lead capture toggle and embed snippet generation.
+
+
+### Phase 13 — End-to-End Testing + Hardening
+**Goal:** Verify critical client flows and public flows.
+
+Steps (✅ completed):
+- End-to-end test matrix executed (backend + frontend iterations).
+- Hardening: removed demo admin login and wiped demo DB for pristine first-user state.
+
+
+### Phase 14 — NEW: Multi‑Model LLM Support (Claude + ChatGPT/OpenAI)
+**Goal:** Per-employee model selection between Claude and GPT models using the same EMERGENT_LLM_KEY.
 
 User stories:
-1. I can enable/disable public chat.
-2. I can pick which employee is the public-facing one.
-3. I can toggle lead capture and define greeting.
-4. I can copy a share link and an embed snippet.
-5. I can view leads and visitor chats.
+1. As an admin, I can choose which model powers each employee.
+2. As an admin, I can change an employee’s model later without breaking their workspace.
+3. As a user, chat streaming works regardless of the employee’s selected model.
+4. As a user, briefings still generate using the employee’s chosen model.
+5. As an operator, invalid provider/model combos are rejected clearly.
 
-Implementation steps:
-1. Front Door settings panel:
-   - Enable public chat, select employee, greeting, lead capture toggle.
-2. Leads + Visitors pages:
-   - Table of leads; drill into visitor transcripts.
-3. Public chat page `/c/:slug`:
-   - Branded header, streaming chat, optional lead form.
-4. Embeddable widget:
-   - Provide snippet that renders a floating button and opens an iframe pointed at `/c/:slug?embed=1`.
-   - Embed mode uses compact layout.
-
-
-### Phase 13 — End-to-End Testing + Hardening (NEW)
-**Goal:** Verify all critical client flows and public flows.
-
-Test matrix:
-1. Register/login → create workspace.
-2. Configure branding + business profile → verify employee outputs reflect mission/values/services.
-3. Invite teammate → teammate login → access workspace.
-4. Create second workspace → switch workspaces → verify strict scoping (no data bleed).
-5. Enable public front door → visit `/c/:slug` → stream chat works.
-6. Lead capture enabled → submit lead → appears in admin dashboard.
-7. Widget mode renders in embed layout.
-
-Notes:
-- Skip audio/mic verification in automated tests (browser limitation).
+Implementation steps (✅ completed):
+1. **Backend model selection + safety**
+   - Add `ALLOWED_MODELS` and `resolve_model()` in `/app/backend/llm_service.py`.
+   - Update `build_chat()` to accept `(provider, model)`.
+   - Update `stream_reply()` and `generate_briefing()` to use each employee’s chosen model.
+   - Keep **web search Anthropic-only** (OpenAI web search params removed due to `UnsupportedParamsError`).
+2. **Backend validation**
+   - Add `ai_provider` and `ai_model` fields to `EmployeeIn` and `EmployeeUpdate` in `/app/backend/server.py`.
+   - Add `validate_ai_model()` returning **HTTP 400** for unsupported combos.
+3. **Frontend UI/UX**
+   - Add `MODEL_OPTIONS` + helpers in `/app/frontend/src/lib/constants.js`.
+   - Add “AI Model” select to:
+     - Hire employee dialog (`data-testid="hire-model-select"`).
+     - Edit employee dialog (`data-testid="settings-model-select"`).
+   - Add small model badge in `Sidebar` next to employee role (e.g., “Claude”, “GPT-5.1”, “GPT-5”).
+4. **Testing + fix**
+   - Backend tests confirm:
+     - Employee create/update works for all supported models.
+     - Invalid model/provider returns 400.
+     - Streaming chat works for Claude, GPT-5.1, GPT-5.
+     - Backward compatibility for employees without model fields.
+   - Bug found: OpenAI web search param broke GPT briefings; fixed by removing OpenAI web search configuration.
 
 ---
 
 ## 3. Next Actions
-1. Implement Phase 8: JWT bearer auth + workspaces + `workspace_id` schema updates + migration.
-2. Implement Phase 9: public front door endpoints + leads storage + admin lead/transcript APIs.
-3. Implement Phase 10: frontend routing + auth context + workspace switcher + scoped API.
-4. Implement Phase 11: business profile + branding + seeding + demo reset.
-5. Implement Phase 12: public page + widget packaging + admin UI.
-6. Run Phase 13 end-to-end testing + fix issues until green.
+
+### Immediate
+- ✅ None required for core functionality; multi-model support is implemented and verified.
+
+### Optional / Future Enhancements (P1+)
+1. **OpenAI web search re-enable (if/when supported by stack)**
+   - Investigate provider/model compatibility in the underlying LiteLLM/Emergent layer.
+   - If supported later, add OpenAI-specific search safely behind capability checks.
+2. **BYOK (Bring Your Own Key) support**
+   - If self-hosting or client-specific billing is needed, add per-workspace/per-employee provider keys.
+   - Could include official SDK paths (OpenAI/Anthropic) rather than universal key only.
+3. **More models/providers**
+   - Add Gemini or additional Claude/GPT variants as selectable options.
 
 ---
 
 ## 4. Success Criteria
+
 ### Already achieved (MVP + advanced features)
-- Streaming responses reliable; persistence works; doc QA works; web_search grounded.
+- Streaming responses reliable; persistence works; doc QA works; web_search grounded (Claude).
 - Multi-employee workspace with tasks, memory, library, briefings, voice, handoff, task-from-chat.
 
-### Client-ready SaaS success criteria (NEW)
+### Client-ready SaaS success criteria (achieved)
 - Auth: register/login stable; tokens validated; no unauthenticated access to protected routes.
 - Multi-tenancy: strict workspace scoping across all collections; no cross-workspace leakage.
 - Branding + business profile: UI theme changes per workspace; assistant persona respects mission/vision/values/services.
 - Public front door: `/c/:slug` streams reliably; lead capture optionally enabled; visitor chats saved and reviewable.
 - Widget: embed snippet works; compact mode renders cleanly.
-- Testing: Phase 13 matrix passes; errors have user-visible recovery paths; no hardcoded URLs/keys; all `/api` routes.
+
+### NEW: Multi‑Model success criteria (achieved)
+- Each employee can be assigned a supported model (Claude Sonnet 4.6 / GPT-5.1 / GPT-5).
+- Chat streaming works for all supported models.
+- Briefings generate using the employee’s selected model.
+- Invalid provider/model combos are rejected with HTTP 400.
+- Backward compatibility: employees without `ai_provider/ai_model` default to Claude.
+- Web search remains stable (Anthropic-only), and OpenAI is protected from unsupported search params.

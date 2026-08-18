@@ -12,8 +12,8 @@ import {
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import VoicePicker from "@/components/VoicePicker";
 import { updateEmployee } from "@/lib/api";
-import { TONES, EXPERTISE_OPTIONS, AVATAR_PRESETS, initials } from "@/lib/constants";
-import { Check, Loader2 } from "lucide-react";
+import { TONES, EXPERTISE_OPTIONS, AVATAR_PRESETS, MODEL_OPTIONS, modelKey, initials } from "@/lib/constants";
+import { Check, Loader2, BrainCircuit } from "lucide-react";
 import { toast } from "sonner";
 
 export default function SettingsDialog({ open, onOpenChange, employee, onSaved }) {
@@ -25,6 +25,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
   const [instructions, setInstructions] = useState("");
   const [avatar, setAvatar] = useState(AVATAR_PRESETS[0]);
   const [voice, setVoice] = useState({ voiceName: "", pitch: 1.0, rate: 1.0 });
+  const [modelChoice, setModelChoice] = useState(modelKey(MODEL_OPTIONS[0].provider, MODEL_OPTIONS[0].model));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -37,6 +38,7 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
       setInstructions(employee.instructions || "");
       setAvatar(employee.avatar || AVATAR_PRESETS[0]);
       setVoice({ voiceName: employee.voice_name || "", pitch: employee.voice_pitch ?? 1.0, rate: employee.voice_rate ?? 1.0 });
+      setModelChoice(modelKey(employee.ai_provider || MODEL_OPTIONS[0].provider, employee.ai_model || MODEL_OPTIONS[0].model));
     }
   }, [employee, open]);
 
@@ -50,10 +52,12 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
     }
     setSaving(true);
     try {
+      const selected = MODEL_OPTIONS.find((m) => modelKey(m.provider, m.model) === modelChoice) || MODEL_OPTIONS[0];
       const emp = await updateEmployee(employee.id, {
         name: name.trim(), role: role.trim(), tone, expertise,
         company: company.trim(), instructions: instructions.trim(), avatar,
         voice_name: voice.voiceName, voice_pitch: voice.pitch, voice_rate: voice.rate,
+        ai_provider: selected.provider, ai_model: selected.model,
       });
       onSaved(emp);
       toast.success("Saved");
@@ -112,6 +116,21 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
               <SelectTrigger className="mt-1.5"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {TONES.map((t) => <SelectItem key={t} value={t} className="capitalize">{t}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div>
+            <label className="text-sm font-medium flex items-center gap-1.5"><BrainCircuit className="h-3.5 w-3.5 text-muted-foreground" /> AI Model</label>
+            <p className="text-xs text-muted-foreground mt-0.5 mb-1.5">The language model that powers {name || "this employee"}'s replies.</p>
+            <Select value={modelChoice} onValueChange={setModelChoice}>
+              <SelectTrigger className="mt-1.5" data-testid="settings-model-select"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {MODEL_OPTIONS.map((m) => (
+                  <SelectItem key={modelKey(m.provider, m.model)} value={modelKey(m.provider, m.model)}>
+                    {m.label} <span className="text-muted-foreground">· {m.vendor}</span>
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

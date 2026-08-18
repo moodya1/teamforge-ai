@@ -47,3 +47,24 @@ export function initials(name) {
   const parts = name.trim().split(/\s+/);
   return (parts[0]?.[0] || "") + (parts[1]?.[0] || "");
 }
+
+// Keep in sync with backend llm_service.ALLOWED_MODELS
+export const MODEL_OPTIONS = [
+  { provider: "anthropic", model: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", vendor: "Anthropic", short: "Claude" },
+  { provider: "openai", model: "gpt-5.1", label: "GPT-5.1", vendor: "OpenAI", short: "GPT-5.1" },
+  { provider: "openai", model: "gpt-5", label: "GPT-5", vendor: "OpenAI", short: "GPT-5" },
+];
+
+export function modelKey(provider, model) {
+  return `${provider}::${model}`;
+}
+
+export function findModelOption(provider, model) {
+  return (
+    MODEL_OPTIONS.find((m) => m.provider === provider && m.model === model) || MODEL_OPTIONS[0]
+  );
+}
+
+export function modelLabelFor(employee) {
+  return findModelOption(employee?.ai_provider, employee?.ai_model).short;
+}

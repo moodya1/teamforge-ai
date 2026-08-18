@@ -69,6 +69,15 @@ def has_access(user: dict, ws: dict) -> bool:
     return user.get("email", "").lower() in [e.lower() for e in ws.get("member_emails", [])]
 
 
+def validate_ai_model(provider: Optional[str], model: Optional[str]):
+    if provider is None and model is None:
+        return
+    provider = provider or llm_service.DEFAULT_PROVIDER
+    model = model or llm_service.DEFAULT_MODEL
+    if provider not in llm_service.ALLOWED_MODELS or model not in llm_service.ALLOWED_MODELS[provider]:
+        raise HTTPException(400, f"Unsupported AI model '{model}' for provider '{provider}'.")
+
+
 async def workspaces_for(user: dict) -> List[dict]:
     q = {"$or": [
         {"owner_user_id": user["id"]},
@@ -174,6 +183,8 @@ class EmployeeIn(BaseModel):
     voice_name: Optional[str] = ""
     voice_pitch: float = 1.0
     voice_rate: float = 1.0
+    ai_provider: Optional[str] = llm_service.DEFAULT_PROVIDER
+    ai_model: Optional[str] = llm_service.DEFAULT_MODEL
 
 
 class EmployeeUpdate(BaseModel):
@@ -192,6 +203,8 @@ class EmployeeUpdate(BaseModel):
     voice_name: Optional[str] = None
     voice_pitch: Optional[float] = None
     voice_rate: Optional[float] = None
+    ai_provider: Optional[str] = None
+    ai_model: Optional[str] = None
 
 
 class ThreadIn(BaseModel):
@@ -386,6 +399,7 @@ async def list_employees(ws: dict = Depends(get_active_workspace)):
 
 @api_router.post("/employees")
 async def create_employee(payload: EmployeeIn, ws: dict = Depends(get_active_workspace)):
+    validate_ai_model(payload.ai_provider, payload.ai_model)
     doc = payload.model_dump()
     doc["id"] = str(uuid.uuid4())
     doc["workspace_id"] = ws["id"]
@@ -413,6 +427,7 @@ async def get_employee(employee_id: str, ws: dict = Depends(get_active_workspace
 @api_router.patch("/employees/{employee_id}")
 async def update_employee(employee_id: str, payload: EmployeeUpdate, ws: dict = Depends(get_active_workspace)):
     await _get_employee(employee_id, ws)
+    validate_ai_model(payload.ai_provider, payload.ai_model)
     update = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(400, "Nothing to update")

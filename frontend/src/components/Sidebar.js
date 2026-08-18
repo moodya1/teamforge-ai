@@ -13,7 +13,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { renameThread, deleteThread } from "@/lib/api";
-import { initials } from "@/lib/constants";
+import { initials, modelLabelFor } from "@/lib/constants";
 import {
   Plus, MoreHorizontal, Pencil, Trash2, MessageSquare, Settings,
   CheckSquare, ChevronsUpDown, UserPlus, Check, Library, Users,
@@ -58,7 +58,10 @@ export default function Sidebar({
               </Avatar>
               <div className="min-w-0 flex-1">
                 <div className="font-display font-semibold text-sm truncate">{activeEmployee.name}</div>
-                <div className="text-xs text-muted-foreground truncate">{activeEmployee.role}</div>
+                <div className="text-xs text-muted-foreground truncate flex items-center gap-1.5">
+                  <span className="truncate">{activeEmployee.role}</span>
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 shrink-0" data-testid="active-employee-model-badge">{modelLabelFor(activeEmployee)}</Badge>
+                </div>
               </div>
               <ChevronsUpDown className="h-4 w-4 text-muted-foreground shrink-0" />
             </button>
@@ -76,7 +79,10 @@ export default function Sidebar({
                 </Avatar>
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium truncate">{e.name}</div>
-                  <div className="text-[11px] text-muted-foreground truncate">{e.role}</div>
+                  <div className="text-[11px] text-muted-foreground truncate flex items-center gap-1.5">
+                    <span className="truncate">{e.role}</span>
+                    <Badge variant="outline" className="text-[9px] px-1 py-0 h-3.5 shrink-0">{modelLabelFor(e)}</Badge>
+                  </div>
                 </div>
                 {e.id === activeEmployee.id && <Check className="h-4 w-4 text-[color:var(--teal)]" />}
               </DropdownMenuItem>
