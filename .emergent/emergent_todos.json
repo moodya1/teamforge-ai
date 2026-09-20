@@ -1,26 +1,38 @@
 [
   {
-    "content": "Backend: auth + multi-tenant scoping + migration",
+    "content": "Phase 1: Add static model guidance hints to constants.js + Hire/Settings dialogs",
     "status": "completed"
   },
   {
-    "content": "Backend: public front door + leads",
+    "content": "Phase 2 backend: install cryptography, create crypto_utils.py, add BYOK_ENCRYPTION_KEY to .env",
     "status": "completed"
   },
   {
-    "content": "Frontend: auth + routing + workspace switching",
+    "content": "Phase 2 backend: add byok_keys to workspace model, PUT/DELETE key endpoints (owner-only), sanitize_workspace helper",
     "status": "completed"
   },
   {
-    "content": "Frontend: business profile + branding + reset demo",
+    "content": "Phase 2 backend: thread resolve_api_key through llm_service (stream_reply, generate_briefing, suggest_thread_title, generate_memory_from_thread) and server.py call sites",
     "status": "completed"
   },
   {
-    "content": "Frontend: front door settings + widget + public chat page",
+    "content": "Phase 3 backend: snapshot ai_provider/ai_model onto assistant messages on insert (authenticated + public chat)",
     "status": "completed"
   },
   {
-    "content": "End-to-End testing via testing_agent_v3",
+    "content": "Phase 2 frontend: add BYOK key management UI to BusinessSettingsDialog.js + api.js functions",
+    "status": "completed"
+  },
+  {
+    "content": "Phase 3 frontend: show model badge on assistant messages in MessageBubble.js",
+    "status": "completed"
+  },
+  {
+    "content": "Restart backend, run smoke tests (curl) for BYOK + model badge + chat",
+    "status": "completed"
+  },
+  {
+    "content": "Call testing_agent_v3 for full verification of all 3 phases",
     "status": "completed"
   }
 ]

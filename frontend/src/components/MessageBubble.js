@@ -2,7 +2,8 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
-import { initials } from "@/lib/constants";
+import { Badge } from "@/components/ui/badge";
+import { initials, findModelOption } from "@/lib/constants";
 import { Globe, Copy, Check, Volume2, ListPlus } from "lucide-react";
 
 export default function MessageBubble({ message, ownerEmployee, onSpeak, onCreateTask }) {
@@ -43,6 +44,7 @@ export default function MessageBubble({ message, ownerEmployee, onSpeak, onCreat
   const name = message.employee_name || ownerEmployee?.name;
   const avatar = message.employee_avatar || ownerEmployee?.avatar;
   const usedWeb = (message.tools_used || []).length > 0;
+  const modelBadge = message.ai_model ? findModelOption(message.ai_provider, message.ai_model).short : null;
 
   return (
     <div className="flex gap-3 group">
@@ -53,6 +55,11 @@ export default function MessageBubble({ message, ownerEmployee, onSpeak, onCreat
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 mb-1">
           <span className="text-xs text-muted-foreground">{name}</span>
+          {modelBadge && (
+            <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 font-normal text-muted-foreground" data-testid="message-model-badge">
+              {modelBadge}
+            </Badge>
+          )}
           {usedWeb && (
             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground rounded-full bg-muted px-1.5 py-0.5">
               <Globe className="h-3 w-3" /> web search

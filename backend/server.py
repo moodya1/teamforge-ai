@@ -20,6 +20,7 @@ load_dotenv(ROOT_DIR / '.env')
 import llm_service
 import document_service
 import auth as auth_mod
+import crypto_utils
 
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
@@ -76,6 +77,22 @@ def validate_ai_model(provider: Optional[str], model: Optional[str]):
     model = model or llm_service.DEFAULT_MODEL
     if provider not in llm_service.ALLOWED_MODELS or model not in llm_service.ALLOWED_MODELS[provider]:
         raise HTTPException(400, f"Unsupported AI model '{model}' for provider '{provider}'.")
+
+
+BYOK_PROVIDERS = {"anthropic", "openai"}
+
+
+def sanitize_workspace(ws: dict) -> dict:
+    """Strip encrypted key material before a workspace doc ever leaves the server.
+    Only a masked preview + connection status is safe to expose to the frontend."""
+    ws = clean(dict(ws))
+    byok = ws.get("byok_keys") or {}
+    safe = {}
+    for provider, info in byok.items():
+        if info and info.get("masked"):
+            safe[provider] = {"masked": info.get("masked"), "updated_at": info.get("updated_at"), "connected": True}
+    ws["byok_keys"] = safe
+    return ws
 
 
 async def workspaces_for(user: dict) -> List[dict]:
@@ -165,6 +182,10 @@ class WorkspaceUpdate(BaseModel):
 
 class InviteIn(BaseModel):
     email: str
+
+
+class ByokKeyIn(BaseModel):
+    api_key: str
 
 
 class EmployeeIn(BaseModel):
@@ -282,10 +303,11 @@ async def _create_workspace(owner: dict, name: str) -> dict:
         "lead_capture_enabled": True,
         "greeting": "Hi! 👋 How can I help you today?",
         "member_emails": [],
+        "byok_keys": {},
         "created_at": now_iso(),
     }
     await db.workspaces.insert_one(dict(ws))
-    return clean(ws)
+    return sanitize_workspace(ws)
 
 
 @api_router.post("/auth/register")
@@ -329,7 +351,7 @@ async def me(user: dict = Depends(get_current_user)):
 # ----------------------------- Workspaces -----------------------------
 @api_router.get("/workspaces")
 async def list_workspaces(user: dict = Depends(get_current_user)):
-    return await workspaces_for(user)
+    return [sanitize_workspace(w) for w in await workspaces_for(user)]
 
 
 @api_router.post("/workspaces")
@@ -342,7 +364,7 @@ async def get_workspace(workspace_id: str, user: dict = Depends(get_current_user
     ws = await db.workspaces.find_one({"id": workspace_id}, {"_id": 0})
     if not ws or not has_access(user, ws):
         raise HTTPException(404, "Workspace not found")
-    return ws
+    return sanitize_workspace(ws)
 
 
 @api_router.patch("/workspaces/{workspace_id}")
@@ -363,7 +385,7 @@ async def update_workspace(workspace_id: str, payload: WorkspaceUpdate, user: di
             update[k] = data[k]
     if update:
         await db.workspaces.update_one({"id": workspace_id}, {"$set": update})
-    return clean(await db.workspaces.find_one({"id": workspace_id}))
+    return sanitize_workspace(await db.workspaces.find_one({"id": workspace_id}))
 
 
 @api_router.post("/workspaces/{workspace_id}/invite")
@@ -373,7 +395,38 @@ async def invite_member(workspace_id: str, payload: InviteIn, user: dict = Depen
         raise HTTPException(403, "Only the owner can invite members.")
     email = payload.email.strip().lower()
     await db.workspaces.update_one({"id": workspace_id}, {"$addToSet": {"member_emails": email}})
-    return clean(await db.workspaces.find_one({"id": workspace_id}))
+    return sanitize_workspace(await db.workspaces.find_one({"id": workspace_id}))
+
+
+# ----------------------------- Bring Your Own Key (BYOK) -----------------------------
+@api_router.put("/workspaces/{workspace_id}/keys/{provider}")
+async def set_byok_key(workspace_id: str, provider: str, payload: ByokKeyIn, user: dict = Depends(get_current_user)):
+    if provider not in BYOK_PROVIDERS:
+        raise HTTPException(400, f"Unsupported provider '{provider}'. Use 'anthropic' or 'openai'.")
+    ws = await db.workspaces.find_one({"id": workspace_id})
+    if not ws or ws.get("owner_user_id") != user["id"]:
+        raise HTTPException(403, "Only the workspace owner can manage API keys.")
+    api_key = (payload.api_key or "").strip()
+    if len(api_key) < 10:
+        raise HTTPException(400, "That doesn't look like a valid API key.")
+    encrypted = crypto_utils.encrypt_key(api_key)
+    masked = crypto_utils.mask_key(api_key)
+    await db.workspaces.update_one(
+        {"id": workspace_id},
+        {"$set": {f"byok_keys.{provider}": {"encrypted": encrypted, "masked": masked, "updated_at": now_iso()}}},
+    )
+    return sanitize_workspace(await db.workspaces.find_one({"id": workspace_id}))
+
+
+@api_router.delete("/workspaces/{workspace_id}/keys/{provider}")
+async def delete_byok_key(workspace_id: str, provider: str, user: dict = Depends(get_current_user)):
+    if provider not in BYOK_PROVIDERS:
+        raise HTTPException(400, f"Unsupported provider '{provider}'. Use 'anthropic' or 'openai'.")
+    ws = await db.workspaces.find_one({"id": workspace_id})
+    if not ws or ws.get("owner_user_id") != user["id"]:
+        raise HTTPException(403, "Only the workspace owner can manage API keys.")
+    await db.workspaces.update_one({"id": workspace_id}, {"$unset": {f"byok_keys.{provider}": ""}})
+    return sanitize_workspace(await db.workspaces.find_one({"id": workspace_id}))
 
 
 @api_router.post("/workspaces/{workspace_id}/reset-demo")
@@ -538,7 +591,7 @@ async def _run_chat_stream(thread, ws, message, web_search, responder_employee_i
 
     if len(history) == 0 and (thread.get("title") in (None, "", "New Conversation")):
         try:
-            title = await llm_service.suggest_thread_title(message)
+            title = await llm_service.suggest_thread_title(message, ws=ws)
             await db.threads.update_one({"id": thread["id"]}, {"$set": {"title": title}})
         except Exception as e:
             logger.warning(f"title gen failed: {e}")
@@ -554,7 +607,7 @@ async def _run_chat_stream(thread, ws, message, web_search, responder_employee_i
                 )
             async for ev in llm_service.stream_reply(
                 session_id=thread["id"], user_text=message, employee=responder_ctx,
-                memories=memories, history=history, documents=documents, use_web_search=web_search,
+                memories=memories, history=history, documents=documents, use_web_search=web_search, ws=ws,
             ):
                 if ev["type"] == "delta":
                     collected.append(ev["content"])
@@ -563,15 +616,18 @@ async def _run_chat_stream(thread, ws, message, web_search, responder_employee_i
                     tools_used.append(ev["name"])
                     yield f"data: {json.dumps({'type': 'tool', 'name': ev['name']})}\n\n"
             reply = "".join(collected)
+            ai_provider, ai_model = llm_service.resolve_model(responder_ctx)
             msg = {
                 "id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
                 "text": reply, "tools_used": tools_used,
                 "employee_id": responder.get("id"), "employee_name": responder.get("name"),
-                "employee_avatar": responder.get("avatar"), "created_at": now_iso(),
+                "employee_avatar": responder.get("avatar"),
+                "ai_provider": ai_provider, "ai_model": ai_model,
+                "created_at": now_iso(),
             }
             await db.messages.insert_one(dict(msg))
             await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
-            yield f"data: {json.dumps({'type': 'done', 'message_id': msg['id'], 'tools_used': tools_used, 'employee_id': responder.get('id'), 'employee_name': responder.get('name'), 'employee_avatar': responder.get('avatar')})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'message_id': msg['id'], 'tools_used': tools_used, 'employee_id': responder.get('id'), 'employee_name': responder.get('name'), 'employee_avatar': responder.get('avatar'), 'ai_provider': ai_provider, 'ai_model': ai_model})}\n\n"
         except Exception as e:
             logger.exception("chat stream error")
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
@@ -624,7 +680,7 @@ async def extract_memory(thread_id: str, ws: dict = Depends(get_active_workspace
     history = await db.messages.find({"thread_id": thread_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
     if not history:
         return {"added": [], "message": "No conversation to learn from yet."}
-    facts = await llm_service.generate_memory_from_thread(history, clean(dict(employee)) if employee else {})
+    facts = await llm_service.generate_memory_from_thread(history, clean(dict(employee)) if employee else {}, ws=ws)
     added = []
     for f in facts:
         if await db.memories.find_one({"content": f, "workspace_id": ws["id"]}):
@@ -731,7 +787,8 @@ async def delete_task(task_id: str, ws: dict = Depends(get_active_workspace)):
 async def _run_briefing_for(employee: dict, ws: dict) -> dict:
     memories = business_memory(ws) + await db.memories.find({"workspace_id": ws["id"]}, {"_id": 0}).to_list(200)
     tasks = await db.tasks.find({"employee_id": employee["id"]}, {"_id": 0}).to_list(1000)
-    content = await llm_service.generate_briefing(employee, memories, tasks, use_web_search=True)
+    content = await llm_service.generate_briefing(employee, memories, tasks, use_web_search=True, ws=ws)
+    ai_provider, ai_model = llm_service.resolve_model(employee)
     doc = {"id": str(uuid.uuid4()), "workspace_id": ws["id"], "employee_id": employee["id"],
            "content": content, "read": False, "created_at": now_iso()}
     await db.briefings.insert_one(dict(doc))
@@ -749,7 +806,9 @@ async def _run_briefing_for(employee: dict, ws: dict) -> dict:
             "id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
             "text": f"**Daily Briefing** \u2014 {datetime.now(timezone.utc).strftime('%b %d, %Y')}\n\n{content}",
             "tools_used": [], "employee_id": employee["id"], "employee_name": employee.get("name"),
-            "employee_avatar": employee.get("avatar"), "created_at": now_iso()})
+            "employee_avatar": employee.get("avatar"),
+            "ai_provider": ai_provider, "ai_model": ai_model,
+            "created_at": now_iso()})
         await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
         doc["posted_thread_id"] = thread["id"]
     return clean(doc)
@@ -854,7 +913,7 @@ async def public_chat(slug: str, payload: PublicChatIn):
         try:
             async for ev in llm_service.stream_reply(
                 session_id=thread["id"], user_text=payload.message, employee=emp_ctx,
-                memories=memories, history=history, documents=library_docs, use_web_search=True,
+                memories=memories, history=history, documents=library_docs, use_web_search=True, ws=ws,
             ):
                 if ev["type"] == "delta":
                     collected.append(ev["content"])
@@ -862,9 +921,12 @@ async def public_chat(slug: str, payload: PublicChatIn):
                 elif ev["type"] == "tool":
                     yield f"data: {json.dumps({'type': 'tool', 'name': ev['name']})}\n\n"
             reply = "".join(collected)
+            ai_provider, ai_model = llm_service.resolve_model(emp_ctx)
             await db.messages.insert_one({"id": str(uuid.uuid4()), "thread_id": thread["id"], "role": "assistant",
                                           "text": reply, "employee_id": emp["id"], "employee_name": emp.get("name"),
-                                          "employee_avatar": emp.get("avatar"), "created_at": now_iso()})
+                                          "employee_avatar": emp.get("avatar"),
+                                          "ai_provider": ai_provider, "ai_model": ai_model,
+                                          "created_at": now_iso()})
             await db.threads.update_one({"id": thread["id"]}, {"$set": {"updated_at": now_iso()}})
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         except Exception as e:

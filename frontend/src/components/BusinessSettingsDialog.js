@@ -3,13 +3,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { updateWorkspace, resetDemo, formatApiError } from "@/lib/api";
-import { Loader2, Building2, Upload, RotateCcw } from "lucide-react";
+import { updateWorkspace, resetDemo, setWorkspaceKey, deleteWorkspaceKey, formatApiError } from "@/lib/api";
+import { Loader2, Building2, Upload, RotateCcw, KeyRound, Check, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+
+const BYOK_PROVIDERS = [
+  { id: "anthropic", label: "Anthropic (Claude)", placeholder: "sk-ant-..." },
+  { id: "openai", label: "OpenAI (GPT)", placeholder: "sk-..." },
+];
 
 export default function BusinessSettingsDialog({ open, onOpenChange, workspace, onSaved, onReset }) {
   const [name, setName] = useState("");
@@ -23,6 +29,8 @@ export default function BusinessSettingsDialog({ open, onOpenChange, workspace, 
   const [about, setAbout] = useState("");
   const [industry, setIndustry] = useState("");
   const [saving, setSaving] = useState(false);
+  const [keyInputs, setKeyInputs] = useState({ anthropic: "", openai: "" });
+  const [keyBusy, setKeyBusy] = useState({ anthropic: false, openai: false });
 
   useEffect(() => {
     if (workspace) {
@@ -69,6 +77,29 @@ export default function BusinessSettingsDialog({ open, onOpenChange, workspace, 
     catch (e) { toast.error(formatApiError(e, "Could not reset")); }
   };
 
+  const saveKey = async (provider) => {
+    const val = (keyInputs[provider] || "").trim();
+    if (!val) { toast.error("Enter an API key first."); return; }
+    setKeyBusy((p) => ({ ...p, [provider]: true }));
+    try {
+      const updated = await setWorkspaceKey(workspace.id, provider, val);
+      onSaved?.(updated);
+      setKeyInputs((p) => ({ ...p, [provider]: "" }));
+      toast.success(`${provider === "anthropic" ? "Anthropic" : "OpenAI"} key connected`);
+    } catch (e) { toast.error(formatApiError(e, "Could not save key")); }
+    finally { setKeyBusy((p) => ({ ...p, [provider]: false })); }
+  };
+
+  const removeKey = async (provider) => {
+    setKeyBusy((p) => ({ ...p, [provider]: true }));
+    try {
+      const updated = await deleteWorkspaceKey(workspace.id, provider);
+      onSaved?.(updated);
+      toast.success("Key removed — usage will fall back to the shared key");
+    } catch (e) { toast.error(formatApiError(e, "Could not remove key")); }
+    finally { setKeyBusy((p) => ({ ...p, [provider]: false })); }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl max-h-[88vh] overflow-y-auto" data-testid="business-settings">
@@ -105,6 +136,52 @@ export default function BusinessSettingsDialog({ open, onOpenChange, workspace, 
           <div className="grid grid-cols-1 gap-4">
             <div><label className="text-sm font-medium">Mission</label><Textarea value={mission} onChange={(e) => setMission(e.target.value)} className="mt-1.5 min-h-[50px]" /></div>
             <div><label className="text-sm font-medium">Vision</label><Textarea value={vision} onChange={(e) => setVision(e.target.value)} className="mt-1.5 min-h-[50px]" /></div>
+          </div>
+
+          <div className="rounded-lg border border-border p-3 space-y-3" data-testid="byok-section">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-muted-foreground" />
+              <div>
+                <div className="text-sm font-medium">Bring your own API key</div>
+                <div className="text-xs text-muted-foreground">Optional. Connect your own Anthropic or OpenAI key so this workspace's usage runs on your own account instead of shared credits.</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {BYOK_PROVIDERS.map((p) => {
+                const info = workspace?.byok_keys?.[p.id];
+                const busy = keyBusy[p.id];
+                return (
+                  <div key={p.id} className="rounded-md border border-border p-2.5" data-testid={`byok-${p.id}-card`}>
+                    <div className="text-xs font-medium mb-1.5">{p.label}</div>
+                    {info?.connected ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant="outline" className="gap-1 text-xs font-mono" data-testid={`byok-${p.id}-masked`}>
+                          <Check className="h-3 w-3 text-[color:var(--teal)]" /> {info.masked}
+                        </Badge>
+                        <Button variant="ghost" size="sm" className="h-7 px-2 text-destructive hover:text-destructive"
+                          onClick={() => removeKey(p.id)} disabled={busy} data-testid={`byok-${p.id}-remove-button`}>
+                          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          type="password"
+                          value={keyInputs[p.id]}
+                          onChange={(e) => setKeyInputs((s) => ({ ...s, [p.id]: e.target.value }))}
+                          placeholder={p.placeholder}
+                          className="h-8 text-xs"
+                          data-testid={`byok-${p.id}-input`}
+                        />
+                        <Button size="sm" className="h-8 shrink-0" onClick={() => saveKey(p.id)} disabled={busy} data-testid={`byok-${p.id}-save-button`}>
+                          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Save"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-center justify-between">

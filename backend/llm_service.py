@@ -10,6 +10,8 @@ from emergentintegrations.llm.chat import (
     StreamDone,
 )
 
+import crypto_utils
+
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 
 DEFAULT_PROVIDER = "anthropic"
@@ -30,6 +32,20 @@ def resolve_model(employee: Dict) -> tuple:
     if provider not in ALLOWED_MODELS or model not in ALLOWED_MODELS.get(provider, set()):
         return DEFAULT_PROVIDER, DEFAULT_MODEL
     return provider, model
+
+
+def resolve_api_key(provider: str, ws: Optional[Dict]) -> str:
+    """Use the workspace's own BYOK key for this provider if one is configured
+    and successfully decrypts; otherwise fall back to the shared Emergent key."""
+    if ws:
+        byok = ws.get("byok_keys") or {}
+        info = byok.get(provider)
+        if info and info.get("encrypted"):
+            try:
+                return crypto_utils.decrypt_key(info["encrypted"])
+            except Exception:
+                pass  # corrupted/invalid stored key — fall back safely
+    return EMERGENT_LLM_KEY
 
 
 # how much history / doc context to include (keep bounded)
@@ -109,9 +125,10 @@ def build_chat(
     use_web_search: bool = True,
     provider: str = DEFAULT_PROVIDER,
     model: str = DEFAULT_MODEL,
+    api_key: Optional[str] = None,
 ):
     chat = LlmChat(
-        api_key=EMERGENT_LLM_KEY,
+        api_key=api_key or EMERGENT_LLM_KEY,
         session_id=session_id,
         system_message=system_message,
     ).with_model(provider, model)
@@ -133,11 +150,13 @@ async def stream_reply(
     history: List[Dict],
     documents: List[Dict],
     use_web_search: bool = True,
+    ws: Optional[Dict] = None,
 ):
     """Async generator yielding dict events: {'type': 'delta'|'tool'|'done', ...}."""
     system_message = build_system_message(employee, memories, history, documents)
     provider, model = resolve_model(employee)
-    chat = build_chat(session_id, system_message, use_web_search=use_web_search, provider=provider, model=model)
+    api_key = resolve_api_key(provider, ws)
+    chat = build_chat(session_id, system_message, use_web_search=use_web_search, provider=provider, model=model, api_key=api_key)
 
     async for ev in chat.stream_message(UserMessage(text=user_text)):
         if isinstance(ev, TextDelta):
@@ -148,7 +167,7 @@ async def stream_reply(
             break
 
 
-async def generate_memory_from_thread(history: List[Dict], employee: Dict) -> List[str]:
+async def generate_memory_from_thread(history: List[Dict], employee: Dict, ws: Optional[Dict] = None) -> List[str]:
     """Extract durable facts about the manager/business from a conversation."""
     convo = "\n".join(
         f"{'Manager' if m.get('role')=='user' else 'Assistant'}: {m.get('text','')}"
@@ -161,7 +180,7 @@ async def generate_memory_from_thread(history: List[Dict], employee: Dict) -> Li
         "If nothing memorable, return 'NONE'."
     )
     chat = LlmChat(
-        api_key=EMERGENT_LLM_KEY,
+        api_key=resolve_api_key(DEFAULT_PROVIDER, ws),
         session_id="mem-extract",
         system_message=system,
     ).with_model(DEFAULT_PROVIDER, DEFAULT_MODEL)
@@ -183,13 +202,13 @@ async def generate_memory_from_thread(history: List[Dict], employee: Dict) -> Li
     return facts[:8]
 
 
-async def suggest_thread_title(first_message: str) -> str:
+async def suggest_thread_title(first_message: str, ws: Optional[Dict] = None) -> str:
     system = (
         "You create very short chat thread titles (3-5 words, no quotes, Title Case). "
         "Return only the title."
     )
     chat = LlmChat(
-        api_key=EMERGENT_LLM_KEY,
+        api_key=resolve_api_key(DEFAULT_PROVIDER, ws),
         session_id="title-gen",
         system_message=system,
     ).with_model(DEFAULT_PROVIDER, "claude-haiku-4-5-20251001")
@@ -211,6 +230,7 @@ async def generate_briefing(
     memories: List[Dict],
     tasks: List[Dict],
     use_web_search: bool = True,
+    ws: Optional[Dict] = None,
 ) -> str:
     """Generate a daily briefing in the employee's voice."""
     name = employee.get("name", "Ava")
@@ -246,7 +266,8 @@ async def generate_briefing(
     )
 
     provider, model = resolve_model(employee)
-    chat = build_chat("briefing-" + str(employee.get("id", "x")), system, use_web_search=use_web_search, provider=provider, model=model)
+    api_key = resolve_api_key(provider, ws)
+    chat = build_chat("briefing-" + str(employee.get("id", "x")), system, use_web_search=use_web_search, provider=provider, model=model, api_key=api_key)
     collected = []
     try:
         async for ev in chat.stream_message(UserMessage(text=context)):

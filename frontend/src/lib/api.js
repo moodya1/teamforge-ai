@@ -34,6 +34,10 @@ export const createWorkspace = (name) => http.post("/workspaces", { name }).then
 export const updateWorkspace = (id, data) => http.patch(`/workspaces/${id}`, data).then((r) => r.data);
 export const inviteMember = (id, email) => http.post(`/workspaces/${id}/invite`, { email }).then((r) => r.data);
 export const resetDemo = (id) => http.post(`/workspaces/${id}/reset-demo`).then((r) => r.data);
+export const setWorkspaceKey = (workspaceId, provider, apiKey) =>
+  http.put(`/workspaces/${workspaceId}/keys/${provider}`, { api_key: apiKey }).then((r) => r.data);
+export const deleteWorkspaceKey = (workspaceId, provider) =>
+  http.delete(`/workspaces/${workspaceId}/keys/${provider}`).then((r) => r.data);
 
 // Employees
 export const listEmployees = () => http.get("/employees").then((r) => r.data);

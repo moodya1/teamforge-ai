@@ -1,4 +1,4 @@
-# plan.md — Digital Employee (Client-Ready Multi‑Tenant + Public Front Door + Multi‑Model Employees)
+# plan.md — Digital Employee (Client-Ready Multi‑Tenant + Public Front Door + Multi‑Model Employees + BYOK)
 
 ## STATUS
 - Phase 1 (Core POC): ✅ COMPLETE — persona, streaming, memory persistence, doc extraction+QA, web_search.
@@ -7,9 +7,10 @@
 - Phase 7 (Handoff + Briefing Delivery + Voice Personas + Task-from-Chat): ✅ COMPLETE.
 - Phases 8–13 (Auth + Multi-tenant + Business Profile/Branding + Reset + Public Front Door + Widget + Leads): ✅ COMPLETE.
 - Phase 14 (Multi‑Model LLM support per employee: Claude + GPT): ✅ COMPLETE.
-- **Phase 15 (Deployment health-check fix: /health endpoint): ✅ COMPLETE**
+- Phase 15 (Deployment health-check fix: `/health` endpoint): ✅ COMPLETE.
+- **Phase 16 (Model Guidance + BYOK + Model Badge on Messages): ✅ COMPLETE.**
 
-**Current app state:** Production-ready multi-tenant SaaS with public front door, plus **per-employee model selection** (Anthropic Claude or OpenAI GPT) powered by **EMERGENT_LLM_KEY**, and a Kubernetes-friendly **`GET /health`** endpoint for deployment probes.
+**Current app state:** Production-ready multi-tenant SaaS with public front door, **per-employee model selection** (Claude/GPT), optional **Bring Your Own Key (BYOK)** per workspace (encrypted at rest), message-level **model badges**, and a Kubernetes-friendly **`GET /health`** endpoint for deployment probes.
 
 ---
 
@@ -33,9 +34,9 @@
 - Support these selectable models:
   - **Anthropic:** `claude-sonnet-4-6` (default)
   - **OpenAI:** `gpt-5.1`, `gpt-5`
-- Use the **Emergent Universal Key** (`EMERGENT_LLM_KEY`) for both Anthropic + OpenAI (no separate OpenAI key required).
+- Use the **Emergent Universal Key** (`EMERGENT_LLM_KEY`) by default.
 - Preserve backward compatibility:
-  - Employees created before multi-model support should still default to Claude.
+  - Employees created before multi-model support default to Claude.
 - Keep web search stable:
   - **Web search remains Anthropic-only** via `web_search_20250305`.
   - OpenAI search params (`web_search_options`) were tested and found to raise `litellm.UnsupportedParamsError` on `gpt-5`/`gpt-5.1`, so OpenAI web search is disabled to prevent breaking chat/briefings.
@@ -43,6 +44,15 @@
 ### Deployment objective (Kubernetes/Emergent deployments — delivered)
 - Ensure the backend passes platform health checks by providing **`GET /health`** at the backend root (not under `/api`).
 - Ensure health checks are **fast**, **unauthenticated**, and **do not depend on MongoDB**, preventing probe timeouts during DB connectivity issues.
+
+### NEW objectives — Model guidance, BYOK, and per-message model attribution (delivered)
+- Help users choose between Claude vs GPT when hiring/editing an employee with **static guidance text** (no extra AI calls).
+- Provide **optional BYOK** per workspace:
+  - Workspace owner can add/replace/remove Anthropic and/or OpenAI API keys.
+  - If present, employees using that provider run on the workspace’s own key (client independence).
+  - If absent, fall back to `EMERGENT_LLM_KEY`.
+  - Keys are stored **encrypted at rest**, never returned in full; only masked previews are shown.
+- Display a **model badge per assistant message** indicating which model generated that specific reply.
 
 ---
 
@@ -173,80 +183,118 @@ Steps (✅ completed):
 
 
 ### Phase 14 — Multi‑Model LLM Support (Claude + ChatGPT/OpenAI)
-**Goal:** Per-employee model selection between Claude and GPT models using the same EMERGENT_LLM_KEY.
+**Goal:** Per-employee model selection between Claude and GPT models using the same default key.
 
 User stories:
 1. As an admin, I can choose which model powers each employee.
 2. As an admin, I can change an employee’s model later without breaking their workspace.
 3. As a user, chat streaming works regardless of the employee’s selected model.
-4. As a user, briefings still generate using the employee’s chosen model.
+4. As a user, briefings still generate using the employee’s selected model.
 5. As an operator, invalid provider/model combos are rejected clearly.
 
 Implementation steps (✅ completed):
 1. **Backend model selection + safety**
    - Add `ALLOWED_MODELS` and `resolve_model()` in `/app/backend/llm_service.py`.
-   - Update `build_chat()` to accept `(provider, model)`.
-   - Update `stream_reply()` and `generate_briefing()` to use each employee’s chosen model.
-   - Keep **web search Anthropic-only** (OpenAI search params removed after real-world test failures).
+   - Update chat building + streaming to accept `(provider, model)`.
+   - Keep **web search Anthropic-only**.
 2. **Backend validation**
-   - Add `ai_provider` and `ai_model` fields to `EmployeeIn` and `EmployeeUpdate` in `/app/backend/server.py`.
-   - Add `validate_ai_model()` returning **HTTP 400** for unsupported combos.
+   - Add `ai_provider` and `ai_model` fields to `EmployeeIn` and `EmployeeUpdate`.
+   - Validate provider/model combos with clear 400s.
 3. **Frontend UI/UX**
-   - Add `MODEL_OPTIONS` + helpers in `/app/frontend/src/lib/constants.js`.
-   - Add “AI Model” select to:
-     - Hire employee dialog (`data-testid="hire-model-select"`).
-     - Edit employee dialog (`data-testid="settings-model-select"`).
-   - Add small model badge in `Sidebar` next to employee role (e.g., “Claude”, “GPT-5.1”, “GPT-5”).
+   - Add `MODEL_OPTIONS` and selection UI in hire/edit dialogs.
+   - Add sidebar model badge.
 4. **Testing + fix**
-   - Backend tests confirm:
-     - Employee create/update works for all supported models.
-     - Invalid model/provider returns 400.
-     - Streaming chat works for Claude, GPT-5.1, GPT-5.
-     - Backward compatibility for employees without model fields.
-   - Bug found: OpenAI web search param broke GPT briefings; fixed by disabling OpenAI web search configuration.
+   - Confirmed streaming works for Claude/GPT-5.1/GPT-5.
+   - Fixed GPT briefing failure caused by unsupported OpenAI search params by removing OpenAI web search configuration.
 
 
 ### Phase 15 — Deployment Health-Check Fix (`GET /health`)
 **Goal:** Fix Emergent Kubernetes deployment failures caused by missing health probe endpoint.
 
-Observed failure (from logs):
-- Repeated `GET /health` returned **404 Not Found** and eventually timed out via nginx upstream probe.
-
-Root cause:
-- Backend routes were mounted under `/api` via `api_router(prefix="/api")`.
-- No unprefixed backend route existed at `/health`, but the platform probe hits `http://127.0.0.1:8001/health`.
+Observed failure:
+- Probe hit `http://127.0.0.1:8001/health` returning 404 and timing out.
 
 Fix (✅ completed):
-- Add `@app.get("/health")` directly on the FastAPI app object (not under `/api`).
-- Return `{ "status": "ok" }`.
-- Ensure the handler does **not touch MongoDB** and requires **no authentication**.
+- Add `@app.get("/health")` at app root returning `{ "status": "ok" }`.
+- Ensure it is fast, unauthenticated, and DB-independent.
 
 Testing (✅ completed):
-- Verified by `testing_agent_v3`:
-  - `/health` on backend port 8001 returns `200` in ~3ms.
-  - No auth required.
-  - All existing `/api/*` flows (auth, chat streaming, multi-tenancy, public front door, leads) show **no regressions**.
+- Verified by `testing_agent_v3` with no regressions.
 
-Notes / constraints:
-- No Docker or ingress changes were made (out of scope).
-- Some environments may route **public** `/health` to the frontend; deployment probes typically target the backend service directly (`127.0.0.1:8001/health`) and are now satisfied.
+
+### Phase 16 — Model guidance + BYOK + Model Badge on Messages
+**Goal:** Improve model selection UX, add workspace-level optional BYOK, and attribute each AI message to its generating model.
+
+#### Phase 16.1 — Model guidance (✅ completed)
+- Add static `hint` text per model in `frontend/src/lib/constants.js` (`MODEL_OPTIONS[].hint`).
+- Display hint below model select in:
+  - `HireDialog` (`data-testid="hire-model-hint"`)
+  - `SettingsDialog` (`data-testid="settings-model-hint"`)
+- Hints update dynamically as the selection changes.
+
+#### Phase 16.2 — BYOK (✅ completed)
+Backend:
+- Add `BYOK_ENCRYPTION_KEY` to `/app/backend/.env`.
+- Add `/app/backend/crypto_utils.py` using Fernet encryption:
+  - `encrypt_key`, `decrypt_key`, `mask_key`.
+- Extend workspace schema with `byok_keys`:
+  - Stored at rest: `{ provider: { encrypted, masked, updated_at } }`.
+- Add endpoints (owner-only):
+  - `PUT /api/workspaces/{id}/keys/{provider}`
+  - `DELETE /api/workspaces/{id}/keys/{provider}`
+  - 400 for unsupported provider/short key; 403 for non-owner.
+- Add `sanitize_workspace()` to ensure workspace payloads never leak encrypted data.
+- Wire key selection through LLM calls:
+  - `llm_service.resolve_api_key(provider, ws)` uses decrypted BYOK key if present; otherwise falls back to `EMERGENT_LLM_KEY`.
+  - `ws` is threaded to `stream_reply`, `generate_briefing`, `suggest_thread_title`, `generate_memory_from_thread`, and server call sites (`_run_chat_stream`, `_run_briefing_for`, `extract_memory`, `public_chat`).
+
+Frontend:
+- Add BYOK UI to `BusinessSettingsDialog` (`data-testid="byok-section"`):
+  - Provider cards for Anthropic/OpenAI.
+  - Save/remove actions; masked preview shown when connected.
+- Add API helpers in `frontend/src/lib/api.js`:
+  - `setWorkspaceKey(workspaceId, provider, apiKey)`
+  - `deleteWorkspaceKey(workspaceId, provider)`
+
+Behavior verification:
+- Fake custom key produces a real provider authentication error on next chat (proves key is actually used).
+- Removing key returns usage to shared key.
+
+#### Phase 16.3 — Model badge on chat messages (✅ completed)
+Backend:
+- Snapshot `ai_provider` + `ai_model` onto assistant messages at generation time:
+  - Authenticated chat, public front door chat, and briefing-posted messages.
+- This ensures the badge reflects the model that **actually generated** the reply (even if the employee model is changed later).
+
+Frontend:
+- `MessageBubble` shows a small badge (`data-testid="message-model-badge"`) next to employee name when `message.ai_model` is present.
+- Backward compatible: older messages without these fields show no badge.
+
+Testing (✅ completed):
+- `testing_agent_v3` verified:
+  - Phase 1 hints present and dynamic.
+  - BYOK endpoints and security (no encrypted leakage, masking, owner-only enforcement).
+  - BYOK is actually used in provider calls.
+  - Message model badge wiring + backward compatibility.
+  - Regression check for core flows.
 
 ---
 
 ## 3. Next Actions
 
 ### Immediate
-- ✅ None required in code. The backend now exposes `/health` for deployment probes.
+- ✅ No code changes required.
+- If you are seeing issues in **production**, redeploy to push the latest preview changes live.
 
 ### Optional / Future Enhancements (P1+)
-1. **BYOK (Bring Your Own Key) support**
-   - If self-hosting or client-specific billing is needed, add per-workspace/per-employee provider keys.
-   - Could include official SDK paths (OpenAI/Anthropic) rather than universal key only.
-2. **OpenAI web search re-enable (if/when supported by stack)**
-   - Investigate provider/model compatibility in the underlying LiteLLM/Emergent layer.
-   - If supported later, add OpenAI-specific search safely behind capability checks.
+1. **Key validation button (optional)**
+   - Add a “Test key” action that makes a minimal provider call to validate on save (costs credits; optional).
+2. **BYOK key rotation + audit**
+   - Track who updated keys and when (audit trail).
 3. **More models/providers**
    - Add Gemini or additional Claude/GPT variants as selectable options.
+4. **OpenAI web search re-enable (if/when supported by stack)**
+   - Add capability checks and only enable when underlying provider stack supports it reliably.
 
 ---
 
@@ -269,7 +317,14 @@ Notes / constraints:
 - Briefings generate using the employee’s selected model.
 - Invalid provider/model combos are rejected with HTTP 400.
 - Backward compatibility: employees without `ai_provider/ai_model` default to Claude.
-- Web search remains stable (Anthropic-only), and OpenAI is protected from unsupported search params.
+- Web search remains stable (Anthropic-only).
+
+### BYOK + Model Attribution success criteria (achieved)
+- BYOK is optional and self-service for workspace owners.
+- Keys are encrypted at rest and never returned to the UI in full (masked preview only).
+- Workspace payloads never leak encrypted material.
+- Model guidance appears in hire/edit flows and changes per model selection.
+- Each assistant message can display which model generated it.
 
 ### Deployment success criteria (achieved — code-level)
 - Backend exposes `GET /health` (unprefixed) returning HTTP 200 quickly.

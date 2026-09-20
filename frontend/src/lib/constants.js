@@ -50,9 +50,18 @@ export function initials(name) {
 
 // Keep in sync with backend llm_service.ALLOWED_MODELS
 export const MODEL_OPTIONS = [
-  { provider: "anthropic", model: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", vendor: "Anthropic", short: "Claude" },
-  { provider: "openai", model: "gpt-5.1", label: "GPT-5.1", vendor: "OpenAI", short: "GPT-5.1" },
-  { provider: "openai", model: "gpt-5", label: "GPT-5", vendor: "OpenAI", short: "GPT-5" },
+  {
+    provider: "anthropic", model: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", vendor: "Anthropic", short: "Claude",
+    hint: "Great all-rounder for writing, customer-facing tone, and everyday assistant work. Also the only model with live web search.",
+  },
+  {
+    provider: "openai", model: "gpt-5.1", label: "GPT-5.1", vendor: "OpenAI", short: "GPT-5.1",
+    hint: "Strong for research-heavy analysis, structured reasoning, and technical or data-dense tasks.",
+  },
+  {
+    provider: "openai", model: "gpt-5", label: "GPT-5", vendor: "OpenAI", short: "GPT-5",
+    hint: "Similar strengths to GPT-5.1 for analysis and technical depth, at a slightly earlier model generation.",
+  },
 ];
 
 export function modelKey(provider, model) {

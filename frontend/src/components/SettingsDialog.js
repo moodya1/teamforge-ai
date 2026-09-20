@@ -133,6 +133,9 @@ export default function SettingsDialog({ open, onOpenChange, employee, onSaved }
                 ))}
               </SelectContent>
             </Select>
+            <p className="text-xs text-muted-foreground mt-1.5" data-testid="settings-model-hint">
+              {(MODEL_OPTIONS.find((m) => modelKey(m.provider, m.model) === modelChoice) || MODEL_OPTIONS[0]).hint}
+            </p>
           </div>
 
           <div>
