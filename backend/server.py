@@ -960,6 +960,14 @@ async def root():
     return {"message": "Digital Employee API is running"}
 
 
+@app.get("/health")
+async def health():
+    """Lightweight liveness/readiness probe for the Kubernetes deployment.
+    Intentionally does NOT touch MongoDB so it can never hang/time out
+    waiting on a DB connection — it just confirms the process is alive."""
+    return {"status": "ok"}
+
+
 app.include_router(api_router)
 
 app.add_middleware(

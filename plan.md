@@ -6,9 +6,10 @@
 - Phase 3–6 (Team + Scheduled Briefings + Doc Library + Voice): ✅ COMPLETE.
 - Phase 7 (Handoff + Briefing Delivery + Voice Personas + Task-from-Chat): ✅ COMPLETE.
 - Phases 8–13 (Auth + Multi-tenant + Business Profile/Branding + Reset + Public Front Door + Widget + Leads): ✅ COMPLETE.
-- **Phase 14 (NEW — Multi‑Model LLM support per employee: Claude + GPT): ✅ COMPLETE**
+- Phase 14 (Multi‑Model LLM support per employee: Claude + GPT): ✅ COMPLETE.
+- **Phase 15 (Deployment health-check fix: /health endpoint): ✅ COMPLETE**
 
-**Current app state:** Production-ready multi-tenant SaaS with public front door, plus **per-employee model selection** (Anthropic Claude or OpenAI GPT) powered by **EMERGENT_LLM_KEY**.
+**Current app state:** Production-ready multi-tenant SaaS with public front door, plus **per-employee model selection** (Anthropic Claude or OpenAI GPT) powered by **EMERGENT_LLM_KEY**, and a Kubernetes-friendly **`GET /health`** endpoint for deployment probes.
 
 ---
 
@@ -27,7 +28,7 @@
   - Optional **lead capture** and visitor transcript storage.
 - Maintain compatibility with SSE streaming (use **Bearer JWT** in `Authorization` header; no cookie reliance).
 
-### NEW objectives — Multi‑Model Digital Employees (ChatGPT/OpenAI integration)
+### Multi‑Model Digital Employees (ChatGPT/OpenAI integration — delivered)
 - Allow **each digital employee** to choose an LLM provider/model (not a global workspace setting).
 - Support these selectable models:
   - **Anthropic:** `claude-sonnet-4-6` (default)
@@ -37,7 +38,11 @@
   - Employees created before multi-model support should still default to Claude.
 - Keep web search stable:
   - **Web search remains Anthropic-only** via `web_search_20250305`.
-  - OpenAI `web_search_options` was tested and found to raise `litellm.UnsupportedParamsError` on `gpt-5`/`gpt-5.1`, so it is disabled to prevent breaking chat/briefings.
+  - OpenAI search params (`web_search_options`) were tested and found to raise `litellm.UnsupportedParamsError` on `gpt-5`/`gpt-5.1`, so OpenAI web search is disabled to prevent breaking chat/briefings.
+
+### Deployment objective (Kubernetes/Emergent deployments — delivered)
+- Ensure the backend passes platform health checks by providing **`GET /health`** at the backend root (not under `/api`).
+- Ensure health checks are **fast**, **unauthenticated**, and **do not depend on MongoDB**, preventing probe timeouts during DB connectivity issues.
 
 ---
 
@@ -167,7 +172,7 @@ Steps (✅ completed):
 - Hardening: removed demo admin login and wiped demo DB for pristine first-user state.
 
 
-### Phase 14 — NEW: Multi‑Model LLM Support (Claude + ChatGPT/OpenAI)
+### Phase 14 — Multi‑Model LLM Support (Claude + ChatGPT/OpenAI)
 **Goal:** Per-employee model selection between Claude and GPT models using the same EMERGENT_LLM_KEY.
 
 User stories:
@@ -182,7 +187,7 @@ Implementation steps (✅ completed):
    - Add `ALLOWED_MODELS` and `resolve_model()` in `/app/backend/llm_service.py`.
    - Update `build_chat()` to accept `(provider, model)`.
    - Update `stream_reply()` and `generate_briefing()` to use each employee’s chosen model.
-   - Keep **web search Anthropic-only** (OpenAI web search params removed due to `UnsupportedParamsError`).
+   - Keep **web search Anthropic-only** (OpenAI search params removed after real-world test failures).
 2. **Backend validation**
    - Add `ai_provider` and `ai_model` fields to `EmployeeIn` and `EmployeeUpdate` in `/app/backend/server.py`.
    - Add `validate_ai_model()` returning **HTTP 400** for unsupported combos.
@@ -198,22 +203,48 @@ Implementation steps (✅ completed):
      - Invalid model/provider returns 400.
      - Streaming chat works for Claude, GPT-5.1, GPT-5.
      - Backward compatibility for employees without model fields.
-   - Bug found: OpenAI web search param broke GPT briefings; fixed by removing OpenAI web search configuration.
+   - Bug found: OpenAI web search param broke GPT briefings; fixed by disabling OpenAI web search configuration.
+
+
+### Phase 15 — Deployment Health-Check Fix (`GET /health`)
+**Goal:** Fix Emergent Kubernetes deployment failures caused by missing health probe endpoint.
+
+Observed failure (from logs):
+- Repeated `GET /health` returned **404 Not Found** and eventually timed out via nginx upstream probe.
+
+Root cause:
+- Backend routes were mounted under `/api` via `api_router(prefix="/api")`.
+- No unprefixed backend route existed at `/health`, but the platform probe hits `http://127.0.0.1:8001/health`.
+
+Fix (✅ completed):
+- Add `@app.get("/health")` directly on the FastAPI app object (not under `/api`).
+- Return `{ "status": "ok" }`.
+- Ensure the handler does **not touch MongoDB** and requires **no authentication**.
+
+Testing (✅ completed):
+- Verified by `testing_agent_v3`:
+  - `/health` on backend port 8001 returns `200` in ~3ms.
+  - No auth required.
+  - All existing `/api/*` flows (auth, chat streaming, multi-tenancy, public front door, leads) show **no regressions**.
+
+Notes / constraints:
+- No Docker or ingress changes were made (out of scope).
+- Some environments may route **public** `/health` to the frontend; deployment probes typically target the backend service directly (`127.0.0.1:8001/health`) and are now satisfied.
 
 ---
 
 ## 3. Next Actions
 
 ### Immediate
-- ✅ None required for core functionality; multi-model support is implemented and verified.
+- ✅ None required in code. The backend now exposes `/health` for deployment probes.
 
 ### Optional / Future Enhancements (P1+)
-1. **OpenAI web search re-enable (if/when supported by stack)**
-   - Investigate provider/model compatibility in the underlying LiteLLM/Emergent layer.
-   - If supported later, add OpenAI-specific search safely behind capability checks.
-2. **BYOK (Bring Your Own Key) support**
+1. **BYOK (Bring Your Own Key) support**
    - If self-hosting or client-specific billing is needed, add per-workspace/per-employee provider keys.
    - Could include official SDK paths (OpenAI/Anthropic) rather than universal key only.
+2. **OpenAI web search re-enable (if/when supported by stack)**
+   - Investigate provider/model compatibility in the underlying LiteLLM/Emergent layer.
+   - If supported later, add OpenAI-specific search safely behind capability checks.
 3. **More models/providers**
    - Add Gemini or additional Claude/GPT variants as selectable options.
 
@@ -232,10 +263,15 @@ Implementation steps (✅ completed):
 - Public front door: `/c/:slug` streams reliably; lead capture optionally enabled; visitor chats saved and reviewable.
 - Widget: embed snippet works; compact mode renders cleanly.
 
-### NEW: Multi‑Model success criteria (achieved)
+### Multi‑Model success criteria (achieved)
 - Each employee can be assigned a supported model (Claude Sonnet 4.6 / GPT-5.1 / GPT-5).
 - Chat streaming works for all supported models.
 - Briefings generate using the employee’s selected model.
 - Invalid provider/model combos are rejected with HTTP 400.
 - Backward compatibility: employees without `ai_provider/ai_model` default to Claude.
 - Web search remains stable (Anthropic-only), and OpenAI is protected from unsupported search params.
+
+### Deployment success criteria (achieved — code-level)
+- Backend exposes `GET /health` (unprefixed) returning HTTP 200 quickly.
+- Health endpoint requires no auth and has no Mongo dependency (cannot hang on DB).
+- Existing API routes unchanged and fully functional.

@@ -9,6 +9,8 @@ import uuid
 
 # Public endpoint
 BASE_URL = "https://ai-colleague-2.preview.emergentagent.com/api"
+HEALTH_URL = "https://ai-colleague-2.preview.emergentagent.com/health"
+HEALTH_URL_INTERNAL = "http://localhost:8001/health"
 
 class APITester:
     def __init__(self):
@@ -89,12 +91,93 @@ def main():
     print("🚀 Digital Employee Backend API Tests - Multi-Tenant SaaS")
     print("="*60)
     
+    # ========== HEALTH CHECK TESTS (NEW - for Kubernetes deployment) ==========
+    print("\n" + "="*60)
+    print("🏥 HEALTH CHECK ENDPOINT (Kubernetes liveness/readiness)")
+    print("="*60)
+    
+    # Test 1: GET /health (unprefixed, no auth, no MongoDB dependency) - INTERNAL
+    import time
+    print(f"\n🔍 Test {tester.tests_run + 1}: GET /health (internal backend port 8001)")
+    tester.tests_run += 1
+    
+    try:
+        start_time = time.time()
+        response = requests.get(HEALTH_URL_INTERNAL, timeout=5)
+        elapsed = time.time() - start_time
+        
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                if data.get('status') == 'ok':
+                    tester.tests_passed += 1
+                    print(f"✅ PASS - Status: {response.status_code}")
+                    print(f"   Response: {data}")
+                    print(f"   Response time: {elapsed:.3f}s")
+                    if elapsed < 1.0:
+                        print(f"   ✓ Fast response (< 1s) - no MongoDB dependency")
+                    else:
+                        print(f"   ⚠ Slow response (>= 1s)")
+                    tester.results.append({"test": "GET /health (internal)", "status": "PASS", "code": 200, "time": elapsed})
+                else:
+                    print(f"❌ FAIL - Expected {{'status':'ok'}}, got {data}")
+                    tester.results.append({"test": "GET /health (internal)", "status": "FAIL", "code": 200})
+            except Exception as e:
+                print(f"❌ FAIL - Invalid JSON response: {e}")
+                tester.results.append({"test": "GET /health (internal)", "status": "FAIL", "code": 200})
+        else:
+            print(f"❌ FAIL - Expected 200, got {response.status_code}")
+            tester.results.append({"test": "GET /health (internal)", "status": "FAIL", "code": response.status_code})
+    except Exception as e:
+        print(f"❌ FAIL - Exception: {str(e)}")
+        tester.results.append({"test": "GET /health (internal)", "status": "FAIL", "error": str(e)})
+    
+    # Test 1b: GET /health (public URL) - Check if ingress is configured
+    print(f"\n🔍 Test {tester.tests_run + 1}: GET /health (public URL - ingress check)")
+    tester.tests_run += 1
+    
+    try:
+        response = requests.get(HEALTH_URL, timeout=5)
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                if data.get('status') == 'ok':
+                    tester.tests_passed += 1
+                    print(f"✅ PASS - Ingress correctly routes /health to backend")
+                    tester.results.append({"test": "GET /health (public)", "status": "PASS", "code": 200})
+                else:
+                    print(f"⚠️  WARN - /health returns HTML (frontend), not JSON (backend)")
+                    print(f"   This means Kubernetes ingress is NOT routing /health to backend port 8001")
+                    print(f"   Ingress needs to be updated to route /health to backend (like /api/*)")
+                    tester.results.append({"test": "GET /health (public)", "status": "WARN", "code": 200, "note": "Ingress not configured"})
+            except Exception:
+                print(f"⚠️  WARN - /health returns HTML (frontend), not JSON (backend)")
+                print(f"   This means Kubernetes ingress is NOT routing /health to backend port 8001")
+                print(f"   Ingress needs to be updated to route /health to backend (like /api/*)")
+                tester.results.append({"test": "GET /health (public)", "status": "WARN", "code": 200, "note": "Ingress not configured"})
+        else:
+            print(f"❌ FAIL - Expected 200, got {response.status_code}")
+            tester.results.append({"test": "GET /health (public)", "status": "FAIL", "code": response.status_code})
+    except Exception as e:
+        print(f"❌ FAIL - Exception: {str(e)}")
+        tester.results.append({"test": "GET /health (public)", "status": "FAIL", "error": str(e)})
+    
+    # Test 2: GET /api/ (root API endpoint - regression check)
+    success, api_root = tester.test(
+        "GET /api/ (root API endpoint)",
+        "GET", "/", 200,
+        auth=False, workspace=False
+    )
+    
+    if success and api_root:
+        print(f"   Response: {api_root}")
+    
     # ========== AUTH TESTS ==========
     print("\n" + "="*60)
     print("🔐 AUTH ENDPOINTS")
     print("="*60)
     
-    # Test 1: Register new user (creates user + default workspace)
+    # Test 3: Register new user (creates user + default workspace)
     test_email = f"test_{uuid.uuid4().hex[:8]}@example.com"
     test_password = "testpass123"
     success, register_data = tester.test(
@@ -114,36 +197,52 @@ def main():
         print(f"   User: {user.get('email')} (id: {user.get('id')})")
         print(f"   Workspace: {workspace.get('name')} (id: {tester.workspace_id}, slug: {tester.workspace_slug})")
     
-    # Test 2: Login with admin credentials
+    # Test 4: Login with admin credentials (optional - only if SEED_DEMO_ADMIN=true)
     admin_token = None
     admin_workspace_id = None
-    success, login_data = tester.test(
-        "POST /api/auth/login (admin)",
-        "POST", "/auth/login", 200,
-        data={"email": "admin@demo.com", "password": "admin123"},
-        auth=False, workspace=False
-    )
+    print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/auth/login (admin - optional)")
+    tester.tests_run += 1
     
-    if success and login_data:
-        admin_token = login_data.get('token')
-        admin_user = login_data.get('user')
-        print(f"   Admin token: {admin_token[:20]}...")
-        print(f"   Admin user: {admin_user.get('email')}")
-        
-        # Get admin's workspaces
-        temp_token = tester.token
-        tester.token = admin_token
-        success, admin_workspaces = tester.test(
-            "GET /api/workspaces (admin)",
-            "GET", "/workspaces", 200,
-            workspace=False
+    try:
+        response = requests.post(
+            f"{BASE_URL}/auth/login",
+            json={"email": "admin@demo.com", "password": "admin123"},
+            headers={'Content-Type': 'application/json'},
+            timeout=15
         )
-        if success and admin_workspaces:
-            admin_workspace_id = admin_workspaces[0].get('id')
-            print(f"   Admin workspace: {admin_workspaces[0].get('name')} (id: {admin_workspace_id})")
-        tester.token = temp_token
+        
+        if response.status_code == 200:
+            tester.tests_passed += 1
+            print(f"✅ PASS - Status: {response.status_code}")
+            login_data = response.json()
+            admin_token = login_data.get('token')
+            admin_user = login_data.get('user')
+            print(f"   Admin token: {admin_token[:20]}...")
+            print(f"   Admin user: {admin_user.get('email')}")
+            tester.results.append({"test": "Admin login", "status": "PASS", "code": 200})
+            
+            # Get admin's workspaces
+            temp_token = tester.token
+            tester.token = admin_token
+            success, admin_workspaces = tester.test(
+                "GET /api/workspaces (admin)",
+                "GET", "/workspaces", 200,
+                workspace=False
+            )
+            if success and admin_workspaces:
+                admin_workspace_id = admin_workspaces[0].get('id')
+                print(f"   Admin workspace: {admin_workspaces[0].get('name')} (id: {admin_workspace_id})")
+            tester.token = temp_token
+        else:
+            print(f"⚠️  SKIP - Admin login failed (SEED_DEMO_ADMIN not enabled)")
+            print(f"   This is expected if SEED_DEMO_ADMIN env var is not set to 'true'")
+            print(f"   In production, users self-register via /api/auth/register")
+            tester.results.append({"test": "Admin login", "status": "SKIP", "code": response.status_code, "note": "SEED_DEMO_ADMIN not enabled"})
+    except Exception as e:
+        print(f"⚠️  SKIP - Exception: {str(e)}")
+        tester.results.append({"test": "Admin login", "status": "SKIP", "error": str(e)})
     
-    # Test 3: GET /api/auth/me (with Bearer token)
+    # Test 5: GET /api/auth/me (with Bearer token)
     success, me_data = tester.test(
         "GET /api/auth/me",
         "GET", "/auth/me", 200,
@@ -153,7 +252,7 @@ def main():
     if success and me_data:
         print(f"   Current user: {me_data.get('user', {}).get('email')}")
     
-    # Test 4: Protected endpoint without token (should return 401)
+    # Test 6: Protected endpoint without token (should return 401)
     temp_token = tester.token
     tester.token = None
     success, _ = tester.test(
@@ -171,7 +270,7 @@ def main():
     print("🏢 MULTI-TENANCY (Workspace Isolation)")
     print("="*60)
     
-    # Test 5: Create employee in workspace 1
+    # Test 7: Create employee in workspace 1
     emp1_id = None
     success, emp1 = tester.test(
         "POST /api/employees (workspace 1)",
@@ -183,7 +282,7 @@ def main():
         emp1_id = emp1.get('id')
         print(f"   Created employee in workspace 1: {emp1_id}")
     
-    # Test 6: Create thread in workspace 1
+    # Test 8: Create thread in workspace 1
     thread1_id = None
     if emp1_id:
         success, thread1 = tester.test(
@@ -196,7 +295,7 @@ def main():
             thread1_id = thread1.get('id')
             print(f"   Created thread in workspace 1: {thread1_id}")
     
-    # Test 7: Create memory in workspace 1
+    # Test 9: Create memory in workspace 1
     memory1_id = None
     success, memory1 = tester.test(
         "POST /api/memories (workspace 1)",
@@ -208,7 +307,7 @@ def main():
         memory1_id = memory1.get('id')
         print(f"   Created memory in workspace 1: {memory1_id}")
     
-    # Test 8: Create SECOND workspace
+    # Test 10: Create SECOND workspace
     workspace2_id = None
     success, workspace2 = tester.test(
         "POST /api/workspaces (create second workspace)",
@@ -225,7 +324,7 @@ def main():
         original_ws = tester.workspace_id
         tester.workspace_id = workspace2_id
         
-        # Test 9: List employees in workspace 2 (should be empty)
+        # Test 11: List employees in workspace 2 (should be empty)
         success, emp2_list = tester.test(
             "GET /api/employees (workspace 2 - should be empty)",
             "GET", "/employees", 200
@@ -237,7 +336,7 @@ def main():
             else:
                 print(f"   ❌ Workspace 2 has {len(emp2_list)} employees (DATA BLEED!)")
         
-        # Test 10: List threads in workspace 2 (should be empty)
+        # Test 12: List threads in workspace 2 (should be empty)
         success, thread2_list = tester.test(
             "GET /api/threads (workspace 2 - should be empty)",
             "GET", "/threads", 200
@@ -249,7 +348,7 @@ def main():
             else:
                 print(f"   ❌ Workspace 2 has {len(thread2_list)} threads (DATA BLEED!)")
         
-        # Test 11: List memories in workspace 2 (should be empty)
+        # Test 13: List memories in workspace 2 (should be empty)
         success, memory2_list = tester.test(
             "GET /api/memories (workspace 2 - should be empty)",
             "GET", "/memories", 200
@@ -269,7 +368,7 @@ def main():
     print("⚙️ WORKSPACE SETTINGS")
     print("="*60)
     
-    # Test 12: PATCH workspace (update name, branding, business_profile)
+    # Test 14: PATCH workspace (update name, branding, business_profile)
     success, updated_ws = tester.test(
         "PATCH /api/workspaces/{id} (update settings)",
         "PATCH", f"/workspaces/{tester.workspace_id}", 200,
@@ -298,7 +397,7 @@ def main():
         print(f"   Mission: {bp.get('mission')}")
         print(f"   Services: {bp.get('services')}")
     
-    # Test 13: POST workspace invite
+    # Test 15: POST workspace invite
     success, _ = tester.test(
         "POST /api/workspaces/{id}/invite",
         "POST", f"/workspaces/{tester.workspace_id}/invite", 200,
@@ -309,7 +408,7 @@ def main():
     if success:
         print("   ✓ Invited teammate@example.com")
     
-    # Test 14: POST workspace reset-demo
+    # Test 16: POST workspace reset-demo
     success, _ = tester.test(
         "POST /api/workspaces/{id}/reset-demo",
         "POST", f"/workspaces/{tester.workspace_id}/reset-demo", 200,
@@ -370,7 +469,7 @@ def main():
         
         test_thread_id = test_thread.get('id') if test_thread else None
     
-    # Test 15: Chat asking about business services (should reflect business_profile)
+    # Test 17: Chat asking about business services (should reflect business_profile)
     if test_thread_id:
         print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/chat (business profile grounding)")
         tester.tests_run += 1
@@ -446,7 +545,7 @@ def main():
         if success:
             print("   ✓ Public front door enabled")
     
-    # Test 16: GET /api/public/{slug} (no auth)
+    # Test 18: GET /api/public/{slug} (no auth)
     if tester.workspace_slug:
         success, public_meta = tester.test(
             "GET /api/public/{slug} (no auth)",
@@ -462,7 +561,7 @@ def main():
             if emp:
                 print(f"   Employee: {emp.get('name')} - {emp.get('role')}")
     
-    # Test 17: POST /api/public/{slug}/chat (SSE streaming, no auth)
+    # Test 19: POST /api/public/{slug}/chat (SSE streaming, no auth)
     if tester.workspace_slug:
         visitor_id = str(uuid.uuid4())
         print(f"\n🔍 Test {tester.tests_run + 1}: POST /api/public/{tester.workspace_slug}/chat (no auth)")
@@ -515,7 +614,7 @@ def main():
             print(f"❌ FAIL - Exception: {str(e)}")
             tester.results.append({"test": "Public chat SSE", "status": "FAIL", "error": str(e)})
     
-    # Test 18: POST /api/public/{slug}/lead (no auth)
+    # Test 20: POST /api/public/{slug}/lead (no auth)
     if tester.workspace_slug:
         success, lead = tester.test(
             "POST /api/public/{slug}/lead (no auth)",
@@ -532,7 +631,7 @@ def main():
         if success and lead:
             print(f"   Lead captured: {lead.get('name')} ({lead.get('email')})")
     
-    # Test 19: GET /api/leads (auth required - admin view)
+    # Test 21: GET /api/leads (auth required - admin view)
     success, leads = tester.test(
         "GET /api/leads (auth required)",
         "GET", "/leads", 200
@@ -543,7 +642,7 @@ def main():
         if len(leads) > 0:
             print(f"   Latest lead: {leads[0].get('name')} - {leads[0].get('email')}")
     
-    # Test 20: GET /api/public/{slug} when public_enabled=false (should 404)
+    # Test 22: GET /api/public/{slug} when public_enabled=false (should 404)
     # Disable public first
     success, _ = tester.test(
         "PATCH /api/workspaces/{id} (disable public)",
